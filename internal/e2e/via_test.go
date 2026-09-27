@@ -133,6 +133,10 @@ func TestRelayReachedDirectlyWithoutVia(t *testing.T) {
 	t.Logf("the relay was reached directly from %q; the local resolver was asked for %q", r.Sources, lookups.names())
 }
 
+// lookupProbe is the name recordLookups looks up to check that it sees
+// lookups.
+const lookupProbe = "lookup-check.catdrop.test"
+
 // lookupRecorder stands in for the local DNS resolver. It answers from a
 // fixed table and records every name it is asked for.
 type lookupRecorder struct {
@@ -165,10 +169,9 @@ func recordLookups(t *testing.T, answers map[string]netip.Addr) *lookupRecorder 
 
 	// A recorder that misses lookups would pass every check, so prove it
 	// sees one first.
-	const probe = "lookup-check.catdrop.test"
-	net.DefaultResolver.LookupHost(context.Background(), probe)
-	if !slices.Contains(rec.names(), probe) {
-		t.Fatalf("the recorder did not see a lookup of %s; lookups bypass it", probe)
+	net.DefaultResolver.LookupHost(context.Background(), lookupProbe)
+	if !slices.Contains(rec.names(), lookupProbe) {
+		t.Fatalf("the recorder did not see a lookup of %s; lookups bypass it", lookupProbe)
 	}
 	return rec
 }

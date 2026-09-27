@@ -26,7 +26,7 @@ import (
 
 // EnableVia makes every tunnel this process starts reach its relay through
 // dial, so the relay sees whatever address dial connects from (a Tor exit,
-// say) instead of this machine's.
+// or the last of a chain of hops) instead of this machine's.
 //
 // The DERP client only knows how to use an HTTP CONNECT proxy, so this starts
 // one on the loopback interface, forwarding through dial, and points the DERP

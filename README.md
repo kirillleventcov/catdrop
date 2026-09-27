@@ -156,8 +156,8 @@ $ catdropd --relay=derp.example.com --allow=nodekey:cfb6bf...ddfd16 report.pdf
 serve several people from one invitation.
 
 A key printed in advance is the same in every session, so with `--allow` a
-relay can tell that sessions share a recipient even when `--via` hides where
-they come from (see [Keys and identities](#keys-and-identities)).
+relay can tell that sessions share a recipient even when `--via` or `--hops`
+hides where they come from (see [Keys and identities](#keys-and-identities)).
 
 ### Short links and the browser
 
@@ -258,6 +258,42 @@ recipients need no flags and never contact Tailscale for anything.
 For several relays in one region (a `derper` mesh), or the local test relay,
 pass the region as JSON with `--relay-region=@file` instead of `--relay`.
 
+## Run a hop
+
+`--hops` reaches the relay through a chain of `cathop` forwarders instead of
+directly, so that no one machine sees both your address and the relay you
+use:
+
+```sh
+$ catdropd --relay=derp.example.com --relay-only --hops=hop1.example,hop2.example report.pdf
+```
+
+`catdropd` opens TLS to `hop1.example` and asks it to extend to
+`hop2.example`. Inside that it opens TLS to `hop2.example` and asks it to
+extend to the relay, and the relay connection runs inside both. Each hop
+decrypts only its own layer: the first sees your address and the name of the
+second, the second sees the first and the relay, and the relay sees the second
+hop. Each hop resolves the next name itself. The recipient picks hops of its
+own with `catdrop --hops`, and the two chains meet only at the relay.
+
+A hop is `cathop` (`go install github.com/kirillleventcov/catdrop/cmd/cathop@latest`),
+which extends connections only to the hops and relays its operator lists,
+never to anything else:
+
+```sh
+$ cathop --cert=/etc/ssl/hop1.example.crt --key=/etc/ssl/hop1.example.key \
+    --allow=hop2.example,derp.example.com,catdrop.example
+```
+
+It needs a certificate for its own hostname that clients trust, like any
+HTTPS server. It is meant to run next to a DERP relay, and the relay's
+certificate will do, but `derper` holds port 443, so a hop beside it listens
+on another port (`--listen=:8443`), and clients give that port
+(`--hops=hop1.example:8443,...`). A hop in the middle of a chain has to list
+the next hop; a last hop has to list the relay, and the broker too if its
+users open links. By default it logs nothing that names a client;
+`--verbose` logs both neighbours of every connection.
+
 ## Keys and identities
 
 **The sender's key is ephemeral by default.** Each `catdropd` run generates a
@@ -276,7 +312,8 @@ key is dropped silently at the handshake. A recipient that regenerated its key
 could never resume, which is exactly when resuming matters. `--ephemeral` uses
 a throwaway key anyway, and breaks resume.
 
-**With `--via`, `catdrop` presents a key derived for each invitation.** A
+**With `--via` or `--hops`, `catdrop` presents a key derived for each
+invitation.** A
 relay sees every client's key, so one persistent key would let it tell that
 sessions for different invitations share a recipient, whatever address they
 come from. The derived key comes from the persistent one and the invitation,
@@ -313,6 +350,12 @@ else.
   and every request to the broker through a SOCKS5 proxy such as Tor, and
   lets the proxy resolve their hostnames. They see the proxy's address
   instead of yours. It requires `--relay-only`.
+- **The relay and the broker learning your IP address, and any one hop
+  learning both your address and your relay, if you pass `--hops`.** The
+  relay and the broker see your last hop, and each hop sees only the machine
+  before it and the one after it (see [Run a hop](#run-a-hop)). It requires
+  `--relay-only`. With `--via` as well, the proxy reaches your first hop,
+  which then sees the proxy instead of you.
 
 **Not protected against:**
 
@@ -329,14 +372,16 @@ else.
   destination public keys, byte counts and timing. If you run it, you are that
   observer, and so is whoever can compel or compromise your VPS provider.
   `--relay-only` does not change this; it hands the relay every byte.
-  `--via` swaps your address for the proxy's and gives a recipient a
-  different key for each invitation, but an invitation bound with `--allow`
-  still carries the recipient's one printed key, and the relay can link the
-  sessions that use it.
+  `--via` and `--hops` swap your address for the proxy's or the last hop's
+  and give a recipient a different key for each invitation, but an invitation
+  bound with `--allow` still carries the recipient's one printed key, and the
+  relay can link the sessions that use it.
 - **A recipient who forwards the invitation.** Locking to the first client
   mitigates this; it does not eliminate it.
 - **Traffic analysis.** No padding, no cover traffic, no fixed-rate
-  transmission. File sizes and transfer timing are visible to the relay.
+  transmission. File sizes and transfer timing are visible to the relay. With
+  `--hops`, anyone who sees both sides' first hops can match a sender to a
+  recipient by byte counts and timing alone.
 - **A state-level adversary.** If that is your threat model, the correct tool
   is OnionShare over Tor, and catdrop is the wrong answer.
 
@@ -443,6 +488,7 @@ catdropd --relay=<host> --receive=<dir> [flags]
 | `--max-uses` | `1` | How many times it may be fetched from the broker. |
 | `--relay-only` | `false` | Send everything through the relay and never tell the recipient your IP addresses. The relay still sees them. |
 | `--via` | | Reach the relay and the broker through a SOCKS5 proxy, e.g. `socks5://127.0.0.1:9050` for Tor, so they see its address instead of yours. Requires `--relay-only`. |
+| `--hops` | | Reach the relay and the broker through these `cathop` hops in order, e.g. `hop1.example,hop2.example` (port 443 unless given). Requires `--relay-only`; with `--via`, the proxy reaches the first hop. |
 | `--verbose` | `false` | Enable tailcat's logging. **Writes peer keys and IP addresses.** |
 | `--identity` | | Reuse a saved key from `tailcat genkey`. Requires `--i-understand-saved-keys`. |
 
@@ -462,7 +508,22 @@ catdrop key                       print this client's public key
 | `--yes` | `false` | Do not ask before downloading. |
 | `--relay-only` | `false` | Send everything through the relay and never tell the sender your IP addresses. The relay still sees them. |
 | `--via` | | Reach the relay and the broker through a SOCKS5 proxy, e.g. `socks5://127.0.0.1:9050` for Tor, so they see its address instead of yours. Requires `--relay-only`. |
+| `--hops` | | Reach the relay and the broker through these `cathop` hops in order, e.g. `hop1.example,hop2.example` (port 443 unless given). Requires `--relay-only`; with `--via`, the proxy reaches the first hop. |
 | `--verbose` | `false` | Enable tailcat's logging. |
+
+### `cathop`
+
+```
+cathop --cert=<file> --key=<file> --allow=<host[:port]>,... [flags]
+```
+
+| Flag | Default | Meaning |
+|------|---------|---------|
+| `--cert` | | TLS certificate chain for the hop's hostname, PEM. Required. |
+| `--key` | | Private key for `--cert`, PEM. Required. |
+| `--allow` | | The hops and relays, and the broker, that the hop may extend to, as `host[:port]` (port 443 unless given). Required. |
+| `--listen` | `:443` | Address to accept connections on. |
+| `--verbose` | `false` | Log both neighbours of every connection. **Writes clients' IP addresses.** |
 
 ## Hacking on it
 
@@ -474,9 +535,11 @@ catdrop key                       print this client's public key
   internal/session/     the request/response conversation
   internal/invite/      sealed invitations and the broker client
   internal/via/         the SOCKS5 proxy behind --via
+  internal/hop/         the hop chain behind --hops, and cathop's forwarding
   internal/e2e/         end-to-end tests over a real tunnel
   cmd/catdropd/         sender daemon
   cmd/catdrop/          command-line client
+  cmd/cathop/           hop forwarder
   cmd/catdropwasmbuild/ builds the browser client
   wasm/                 browser client entrypoint
   web/                  browser app, and the Worker that serves it
@@ -517,7 +580,11 @@ addresses sent in the default mode. `--via` is checked by the same tap with a
 relay whose hostname only a stand-in SOCKS proxy can resolve: the test fails
 on any connection to the relay that the proxy did not make, and on any lookup
 of that name by the local resolver. Its control run shows both are caught
-without `--via`.
+without `--via`. `--hops` is checked by running a transfer with two
+in-process hops per side, sender and recipient in separate processes: every
+hop's log, and the relay's, must show connections from and to its two
+neighbours only, told apart by IP and port, and each side's resolver must be
+asked for its first hop and nothing else.
 `testdata/wire-vectors.json` is checked by both the Go implementation and the
 TypeScript mirror, so the two cannot drift apart silently.
 
@@ -587,10 +654,18 @@ Not exercised by the automated tests; this is the manual path.
   STUN and ICMP, which cannot cross a proxy, so `--via` aims those probes at
   127.0.0.1. What vouches for that is the `--via` end-to-end test (see
   [Tests](#tests)); re-run it on every bump as well.
-- **Without `--via`, the relay connection follows `HTTPS_PROXY`**, as the
-  broker requests always have. That is not a substitute for `--via`: it
-  honours `NO_PROXY` and skips relays on loopback addresses, so it can fall
-  back to connecting directly without telling you.
+- **`--hops` takes a list you write by hand.** There is no public list of
+  hops yet. Nothing checks that your hops are run by different people on
+  different networks, and nothing can prove that a hop does not log; two hops
+  with one operator, or a first hop and a relay with one operator, see both
+  ends. The first hop sees your address, and the last hop must list the
+  broker for a link to open through it.
+- **`cathop` reads its certificate once**, at start. Restart it after the
+  certificate is renewed.
+- **Without `--via` or `--hops`, the relay connection follows
+  `HTTPS_PROXY`**, as the broker requests always have. That is not a
+  substitute for either: it honours `NO_PROXY` and skips relays on loopback
+  addresses, so it can fall back to connecting directly without telling you.
 
 ## Stability
 

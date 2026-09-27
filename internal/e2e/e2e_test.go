@@ -140,8 +140,16 @@ func (h *harness) dialAs(t *testing.T, id *transport.ClientIdentity) (*session.C
 // tryDialAs is dialAs without the fatal, for tests that expect a refusal.
 func (h *harness) tryDialAs(t *testing.T, id *transport.ClientIdentity) (*session.Client, func(), error) {
 	t.Helper()
+	return dialToken(t, h.lis.Token(), h.secret, id)
+}
+
+// dialToken is tryDialAs for a server in another process, known only by its
+// token and session secret.
+func dialToken(t *testing.T, token transport.Token, secret [wire.SecretSize]byte,
+	id *transport.ClientIdentity) (*session.Client, func(), error) {
+	t.Helper()
 	cl, err := transport.NewClient(transport.ClientOptions{
-		Token:    h.lis.Token(),
+		Token:    token,
 		Identity: id,
 		Logf:     testLogf(t),
 	})
@@ -162,7 +170,7 @@ func (h *harness) tryDialAs(t *testing.T, id *transport.ClientIdentity) (*sessio
 	}
 	sc, err := session.NewClient(session.ClientConfig{
 		Conn:    conn,
-		Secret:  h.secret,
+		Secret:  secret,
 		PeerKey: pk,
 		Logf:    testLogf(t),
 	})

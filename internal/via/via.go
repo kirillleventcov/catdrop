@@ -71,17 +71,22 @@ func (p *Proxy) DialContext(ctx context.Context, network, addr string) (net.Conn
 
 // HTTPClient returns an HTTP client that makes every connection through the
 // proxy, for talking to the broker.
+func (p *Proxy) HTTPClient() *http.Client { return HTTPClient(p.DialContext) }
+
+// HTTPClient returns an HTTP client that makes every connection with dial,
+// for talking to the broker along the same route as to the relay: through a
+// proxy, a chain of hops, or both.
 //
 // It deliberately ignores HTTP_PROXY and the like. A request that went
-// anywhere but the proxy would reach the broker from this machine's own
+// anywhere but through dial would reach the broker from this machine's own
 // address. The timeout is longer than the broker client's default because a
 // proxy like Tor can take seconds to open a circuit.
-func (p *Proxy) HTTPClient() *http.Client {
+func HTTPClient(dial func(ctx context.Context, network, addr string) (net.Conn, error)) *http.Client {
 	return &http.Client{
 		Timeout: 60 * time.Second,
 		Transport: &http.Transport{
 			Proxy:               nil,
-			DialContext:         p.DialContext,
+			DialContext:         dial,
 			ForceAttemptHTTP2:   true,
 			TLSHandshakeTimeout: 30 * time.Second,
 			IdleConnTimeout:     90 * time.Second,

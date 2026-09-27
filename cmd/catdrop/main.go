@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/kirillleventcov/catdrop/internal/hop"
 	"github.com/kirillleventcov/catdrop/internal/invite"
 	"github.com/kirillleventcov/catdrop/internal/session"
 	"github.com/kirillleventcov/catdrop/internal/transport"
@@ -34,6 +35,7 @@ var (
 	flagYes       = flag.Bool("yes", false, "do not ask before downloading")
 	flagRelayOnly = flag.Bool("relay-only", false, "send everything through the relay and never tell the sender this machine's IP addresses; the relay still sees them")
 	flagVia       = flag.String("via", "", "reach the relay and the broker through this SOCKS5 proxy, e.g. socks5://127.0.0.1:9050 for Tor, so they see its address instead of this machine's; requires --relay-only")
+	flagHops      = flag.String("hops", "", "reach the relay and the broker through these cathop hops in order, e.g. hop1.example,hop2.example (port 443 unless given), so that no one machine sees both this machine's address and the relay; requires --relay-only, and with --via the first hop is reached through the proxy")
 )
 
 func main() {
@@ -199,38 +201,65 @@ func cmdPut(link, path string) error {
 	return nil
 }
 
-// setupNetwork applies --relay-only and --via, which must happen before
-// anything touches the network, and returns the HTTP client for the broker
-// (nil for the default one).
+// setupNetwork applies --relay-only, --via and --hops, which must happen
+// before anything touches the network, and returns the HTTP client for the
+// broker (nil for the default one).
 func setupNetwork() (*http.Client, error) {
+	for _, f := range []struct{ name, val string }{{"--via", *flagVia}, {"--hops", *flagHops}} {
+		if f.val != "" && !*flagRelayOnly {
+			return nil, fmt.Errorf("%s requires --relay-only: without it the sender is told this machine's addresses, "+
+				"so hiding them from the relay would achieve little", f.name)
+		}
+	}
+	// One route carries both the relay connection and the broker requests:
+	// through the proxy, then along the hops.
+	var dial transport.DialFunc
 	var proxy *via.Proxy
 	if *flagVia != "" {
-		if !*flagRelayOnly {
-			return nil, errors.New("--via requires --relay-only: without it the sender is told this machine's addresses, " +
-				"so hiding them from the relay would achieve little")
-		}
 		var err error
 		if proxy, err = via.Parse(*flagVia); err != nil {
 			return nil, err
 		}
+		dial = proxy.DialContext
+	}
+	var hops []string
+	if *flagHops != "" {
+		var err error
+		if hops, err = hop.ParseList(*flagHops); err != nil {
+			return nil, fmt.Errorf("--hops: %w", err)
+		}
+		c := &hop.Chain{Hops: hops, Dial: dial}
+		dial = c.DialContext
 	}
 	if *flagRelayOnly {
 		if err := transport.EnableRelayOnly(); err != nil {
 			return nil, err
 		}
-		if proxy == nil {
+		if dial == nil {
 			logf("relay-only: the sender is not told this machine's addresses; the relay still sees its IP")
 		}
 	}
-	if proxy == nil {
+	if dial == nil {
 		return nil, nil
 	}
-	if err := transport.EnableVia(proxy.DialContext); err != nil {
+	if err := transport.EnableVia(dial); err != nil {
 		return nil, err
 	}
-	logf("relay-only via %s: the sender is not told this machine's addresses, "+
-		"and the relay and the broker see the proxy's", proxy)
-	return proxy.HTTPClient(), nil
+	switch {
+	case hops == nil:
+		logf("relay-only via %s: the sender is not told this machine's addresses, "+
+			"and the relay and the broker see the proxy's", proxy)
+	case proxy == nil:
+		logf("relay-only through %s: the sender is not told this machine's addresses, "+
+			"the relay and the broker see the last hop's, and only the first hop sees this machine's", strings.Join(hops, ", "))
+	default:
+		logf("relay-only via %s, then through %s: the sender is not told this machine's addresses, "+
+			"the relay and the broker see the last hop's, and the first hop sees the proxy's", proxy, strings.Join(hops, ", "))
+	}
+	if len(hops) == 1 {
+		logf("WARNING: a single hop sees both where this connection comes from and which relay it reaches; give two")
+	}
+	return via.HTTPClient(dial), nil
 }
 
 // resolve turns an invitation string into its payload, fetching and
@@ -275,10 +304,11 @@ func connect(ctx context.Context, p *invite.Payload) (*session.Client, func(), e
 			return nil, nil, err
 		}
 	}
-	// Behind a proxy the relay no longer sees this machine's address, but it
-	// would still see the same key in every session. So present one derived
-	// for this invitation, unless the sender admits only the persistent key.
-	if id != nil && *flagVia != "" {
+	// Behind a proxy or hops the relay no longer sees this machine's address,
+	// but it would still see the same key in every session. So present one
+	// derived for this invitation, unless the sender admits only the
+	// persistent key.
+	if id != nil && (*flagVia != "" || *flagHops != "") {
 		if p.Allowlisted {
 			logf("the sender bound this invitation to this client's own key (catdropd --allow), " +
 				"so the relay can tell this session has the same recipient as others that use it")

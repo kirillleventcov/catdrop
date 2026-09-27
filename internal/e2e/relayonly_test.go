@@ -112,8 +112,15 @@ func TestAddressesReachPeerByDefault(t *testing.T) {
 func runInChild(t *testing.T, env string) {
 	t.Helper()
 	t.Parallel()
+	runChild(t, env+"=1")
+}
+
+// runChild is runInChild for a test already in a child process, which
+// starts another: it adds env, a list of NAME=value, to the environment.
+func runChild(t *testing.T, env ...string) {
+	t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$", "-test.v", "-test.count=1")
-	cmd.Env = append(os.Environ(), env+"=1")
+	cmd.Env = append(os.Environ(), env...)
 	out, err := cmd.CombinedOutput()
 	t.Logf("child process:\n%s", out)
 	if err != nil {
