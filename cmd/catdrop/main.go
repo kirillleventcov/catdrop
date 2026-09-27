@@ -30,6 +30,7 @@ var (
 	flagEphemeral = flag.Bool("ephemeral", false, "use a throwaway identity instead of the persistent one; a reconnect will then be refused by a sender that has locked its allowlist")
 	flagVerbose   = flag.Bool("verbose", false, "enable tailcat's own logging; this writes peer public keys and IP addresses")
 	flagYes       = flag.Bool("yes", false, "do not ask before downloading")
+	flagRelayOnly = flag.Bool("relay-only", false, "send everything through the relay and never tell the sender this machine's IP addresses; the relay still sees them")
 )
 
 func main() {
@@ -227,6 +228,12 @@ func connect(ctx context.Context, p *invite.Payload) (*session.Client, func(), e
 
 	if *flagVerbose {
 		logf("WARNING: --verbose writes peer public keys and IP addresses to stderr")
+	}
+	if *flagRelayOnly {
+		if err := transport.EnableRelayOnly(); err != nil {
+			return nil, nil, err
+		}
+		logf("relay-only: the sender is not told this machine's addresses; the relay still sees its IP")
 	}
 
 	cl, err := transport.NewClient(transport.ClientOptions{

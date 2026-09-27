@@ -98,6 +98,7 @@ func NewClient(opts ClientOptions) (Client, error) {
 	if opts.Verbose && opts.Logf != nil {
 		logf = logger.Logf(opts.Logf)
 	}
+	noteStarted()
 	return &tcClient{
 		priv: priv,
 		cl: &tailcat.Client{

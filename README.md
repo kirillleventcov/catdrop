@@ -291,21 +291,27 @@ else.
 - **Anyone who reads the broker's storage.** The broker holds a blob encrypted
   under a key that only ever travels in a URL fragment. Holding the stored
   ciphertext is not enough to open it.
+- **The recipient learning your IP address, if you pass `--relay-only`.** On
+  `catdropd` it sends every byte through the relay and never tells the
+  recipient any of your addresses; on `catdrop` it does the same for a
+  recipient. It hides you from the peer, not from the relay (see
+  [Known limits](#known-limits)).
 
 **Not protected against:**
 
-- **The recipient learning the sender's IP address.** The sender advertises its
-  public and local addresses to every peer, unprompted, and there is no
-  supported way to switch that off. A browser recipient cannot act on those
-  addresses but still receives them, so "relay-only transport" does **not**
-  mean "IP hidden". Anyone you send an invitation to can run a client that
-  reads them.
+- **The recipient learning the sender's IP address, without `--relay-only`.**
+  By default the sender advertises its public and local addresses to every
+  peer, unprompted. A browser recipient cannot act on those addresses but still
+  receives them, so a browser recipient does **not** mean "IP hidden"; only the
+  sender's `--relay-only` does. Anyone you send an invitation to can run a
+  client that reads them.
 - **Anyone learning that two addresses exchanged data.** With the CLI on both
-  ends and successful hole punching, each side learns the other's public IP.
-  That is the protocol working as intended.
+  ends, neither side passing `--relay-only`, and successful hole punching, each
+  side learns the other's public IP. That is the protocol working as intended.
 - **The relay operator correlating endpoints.** A relay sees source addresses,
   destination public keys, byte counts and timing. If you run it, you are that
   observer, and so is whoever can compel or compromise your VPS provider.
+  `--relay-only` does not change this; it hands the relay every byte.
 - **A recipient who forwards the invitation.** Locking to the first client
   mitigates this; it does not eliminate it.
 - **Traffic analysis.** No padding, no cover traffic, no fixed-rate
@@ -414,6 +420,7 @@ catdropd --relay=<host> --receive=<dir> [flags]
 | `--broker` | | Broker base URL. Without it, a direct invitation is printed. |
 | `--ttl` | `1h` | How long the broker keeps the invitation. |
 | `--max-uses` | `1` | How many times it may be fetched from the broker. |
+| `--relay-only` | `false` | Send everything through the relay and never tell the recipient your IP addresses. The relay still sees them. |
 | `--verbose` | `false` | Enable tailcat's logging. **Writes peer keys and IP addresses.** |
 | `--identity` | | Reuse a saved key from `tailcat genkey`. Requires `--i-understand-saved-keys`. |
 
@@ -431,6 +438,7 @@ catdrop key                       print this client's public key
 | `--identity` | `$XDG_CONFIG_HOME/catdrop/client.key` | This client's persistent identity. |
 | `--ephemeral` | `false` | Use a throwaway identity. Breaks resume. |
 | `--yes` | `false` | Do not ask before downloading. |
+| `--relay-only` | `false` | Send everything through the relay and never tell the sender your IP addresses. The relay still sees them. |
 | `--verbose` | `false` | Enable tailcat's logging. |
 
 ## Hacking on it
@@ -478,7 +486,10 @@ $ cd web/worker && bunx wrangler deploy --dry-run --outdir /tmp/catdrop-web   # 
 
 The end-to-end tests start a real DERP relay in-process and run actual
 transfers through a real tunnel: manifest, chunked transfer, resume, receive
-mode, the allowlist lock, and the drain-on-exit behaviour.
+mode, the allowlist lock, and the drain-on-exit behaviour. Relay-only mode is
+checked by a tap between the peers and the relay that reads every packet
+delivered, together with a control run showing the same tap does catch the
+addresses sent in the default mode.
 `testdata/wire-vectors.json` is checked by both the Go implementation and the
 TypeScript mirror, so the two cannot drift apart silently.
 
@@ -530,10 +541,18 @@ Not exercised by the automated tests; this is the manual path.
   discard the final ACK, leaving the sender to wait out its drain timeout.
   `catdrop` and the browser client keep the engine up for a quarter of a
   second after the last close.
-- **Relay-only mode is not shipped.** Suppressing direct-path upgrades so the
-  recipient never learns the sender's IP was not verified to actually suppress
-  endpoint advertisement, and a half-working IP-hiding toggle is worse than
-  none.
+- **`--relay-only` hides your IP from the peer, not from the relay.** Your
+  connection to the relay comes from your real address, as in every session.
+  It also covers only the side that passes it: a peer without it still
+  advertises its own addresses, though a relay-only side never uses them. And
+  every byte crosses the relay twice, so throughput is the relay's, as for
+  browser transfers.
+- **`--relay-only` rests on two debug settings of Tailscale's networking
+  stack**, `TS_DEBUG_ALWAYS_USE_DERP` and `TS_DEBUG_OMIT_LOCAL_ADDRS`, which
+  carry no stability promise. What vouches for it is an end-to-end test that
+  reads every packet the relay delivers and fails on any address a peer is
+  sent. Re-run `go test ./internal/e2e` on every tailcat or `tailscale.com`
+  bump.
 
 ## Stability
 

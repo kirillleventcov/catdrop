@@ -44,6 +44,7 @@ var (
 	flagIdentity = flag.String("identity", "", "path to a saved tailcat keyfile to reuse; the address it produces is STABLE, so old invitations keep working (see --i-understand-saved-keys)")
 	flagIUnder   = flag.Bool("i-understand-saved-keys", false, "required with --identity: acknowledge that a saved key makes the address reusable across runs")
 	flagHint     = flag.String("hint", "", "short description shown to the recipient before they connect; visible to anyone holding the whole link")
+	flagRelOnly  = flag.Bool("relay-only", false, "send everything through the relay and never tell the recipient this machine's IP addresses; the relay still sees them")
 
 	flagBroker  = flag.String("broker", "", "broker base URL, e.g. https://catdrop.example; if unset, a direct invitation is printed instead")
 	flagTTL     = flag.Duration("ttl", 1*time.Hour, "how long the broker keeps the invitation")
@@ -135,6 +136,12 @@ func run() error {
 	if *flagVerbose {
 		logf("WARNING: --verbose enables tailcat's logging, which writes peer public keys " +
 			"and IP addresses to stderr. Do not capture this into a log you keep.")
+	}
+	if *flagRelOnly {
+		if err := transport.EnableRelayOnly(); err != nil {
+			return err
+		}
+		logf("relay-only: the recipient is not told this machine's addresses; the relay still sees its IP")
 	}
 
 	lis, err := transport.Listen(transport.ListenOptions{

@@ -190,6 +190,7 @@ func Listen(opts ListenOptions) (Listener, error) {
 		}
 		allowed = append(allowed, k)
 	}
+	noteStarted()
 
 	l := &tcListener{
 		port: opts.Port,
