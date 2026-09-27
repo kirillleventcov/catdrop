@@ -1,0 +1,19 @@
+{
+  "name": "catdrop-broker",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "bun test",
+    "db:init": "wrangler d1 execute catdrop --file=./schema.sql --remote",
+    "db:init:local": "wrangler d1 execute catdrop --file=./schema.sql --local"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250109.0",
+    "@types/bun": "^1.4.0",
+    "typescript": "^5.7.0",
+    "wrangler": "^4.0.0"
+  }
+}

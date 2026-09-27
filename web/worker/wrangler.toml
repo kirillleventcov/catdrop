@@ -1,0 +1,24 @@
+name = "catdrop-web"
+main = "src/index.ts"
+compatibility_date = "2026-08-01"
+
+# index.html, main.js, styles.css and wasm_exec.js. main.wasm is NOT here:
+# at 25.5 MiB it is over the per-file cap, so it lives in R2 (below).
+[assets]
+directory = "../public"
+binding = "ASSETS"
+
+[[r2_buckets]]
+binding = "WASM"
+bucket_name = "catdrop-wasm"
+
+# The invitation broker, deployed from worker/ at the repository root under
+# the name "catdrop-broker". Deploy it BEFORE this Worker: a service binding to
+# a Worker that does not exist yet fails the deploy. The page and the CLI
+# both expect /api/i on the same origin as /i/<id>, which this provides.
+[[services]]
+binding = "BROKER"
+service = "catdrop-broker"
+
+[observability]
+enabled = false

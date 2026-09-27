@@ -1,0 +1,318 @@
+package dropfs
+
+import (
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+
+	"github.com/kirillleventcov/catdrop/internal/wire"
+	"lukechampine.com/blake3"
+)
+
+// PartSuffix and StateSuffix name the two files a partial download uses.
+const (
+	PartSuffix  = ".part"
+	StateSuffix = ".catdropstate"
+)
+
+// stateVersion is the sidecar schema version.
+const stateVersion = 1
+
+// state is the sidecar recording which chunks of a .part file are verified.
+//
+// It is an optimisation, not the source of truth. The .part file itself is
+// authoritative: on resume every chunk the sidecar claims is re-hashed before
+// it is trusted, which is what makes the manifest's chunk hashes worth
+// carrying at all. Losing the sidecar costs a rehash, never correctness.
+type state struct {
+	V         int    `json:"v"`
+	Name      string `json:"name"`
+	Size      uint64 `json:"size"`
+	ChunkSize uint64 `json:"chunk_size"`
+	// Digest binds the sidecar to one specific manifest entry, so a resumed
+	// download of a *different* file that happens to share a name is detected
+	// rather than silently interleaved.
+	Digest string `json:"manifest_digest"`
+	Have   []int  `json:"have"`
+}
+
+// Part is a resumable partial download of one file.
+type Part struct {
+	dir      string
+	name     string
+	partPath string
+	statPath string
+	file     *wire.File
+	digest   string
+
+	f    *os.File
+	have []bool
+}
+
+// manifestDigest returns a stable digest of a manifest entry's identity: its
+// name, size, chunk size and every chunk hash.
+func manifestDigest(f *wire.File) string {
+	h := blake3.New(32, nil)
+	fmt.Fprintf(h, "v1\n%s\n%d\n%d\n", f.Name, f.Size, f.ChunkSize)
+	for _, c := range f.Chunks {
+		io.WriteString(h, c)
+		io.WriteString(h, "\n")
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// OpenPart opens (or creates) the partial download of f inside dir, and
+// reports which chunks are already present and verified.
+//
+// Resume works within one sender session, not across sender restarts: with
+// ephemeral keys the token dies with the sender process, so a later run is
+// unreachable with the old invitation even though the .part file survives.
+func OpenPart(dir string, f *wire.File) (*Part, error) {
+	name, err := SafeName(f.Name)
+	if err != nil {
+		return nil, err
+	}
+	p := &Part{
+		dir:      dir,
+		name:     name,
+		partPath: filepath.Join(dir, name+PartSuffix),
+		statPath: filepath.Join(dir, name+StateSuffix),
+		file:     f,
+		digest:   manifestDigest(f),
+		have:     make([]bool, f.NumChunks()),
+	}
+
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("dropfs: %w", err)
+	}
+	fh, err := os.OpenFile(p.partPath, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("dropfs: %w", err)
+	}
+	p.f = fh
+
+	if err := p.loadState(); err != nil {
+		// A damaged or stale sidecar is recoverable: drop it and start from
+		// an empty have-set, which costs re-transfer but never corruption.
+		p.have = make([]bool, f.NumChunks())
+		os.Remove(p.statPath)
+	}
+	return p, nil
+}
+
+// loadState reads the sidecar and re-verifies every chunk it claims.
+func (p *Part) loadState() error {
+	b, err := os.ReadFile(p.statPath)
+	if err != nil {
+		return err
+	}
+	var st state
+	if err := json.Unmarshal(b, &st); err != nil {
+		return err
+	}
+	if st.V != stateVersion || st.Digest != p.digest {
+		return errors.New("dropfs: sidecar describes a different file")
+	}
+	for _, i := range st.Have {
+		if i < 0 || i >= len(p.have) {
+			return errors.New("dropfs: sidecar chunk index out of range")
+		}
+		ok, err := p.verifyChunk(i)
+		if err != nil {
+			return err
+		}
+		p.have[i] = ok
+	}
+	return nil
+}
+
+// verifyChunk re-reads chunk i from disk and compares it to the manifest.
+//
+// A .part file is written at offsets, so a chunk never received reads back as
+// a hole of zero bytes, which fails the comparison and is correctly reported
+// as missing. That is what lets the file itself be the source of truth.
+func (p *Part) verifyChunk(i int) (bool, error) {
+	off, n := p.file.ChunkRange(i)
+	if n == 0 {
+		return false, nil
+	}
+	buf := make([]byte, n)
+	if _, err := p.f.ReadAt(buf, int64(off)); err != nil {
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return false, nil // short file: not received yet
+		}
+		return false, fmt.Errorf("dropfs: reading %s: %w", p.partPath, err)
+	}
+	return wire.HashChunk(buf) == p.file.Chunks[i], nil
+}
+
+// VerifyAll re-hashes the whole .part file against the manifest, ignoring the
+// sidecar. It is how a download recovers when the sidecar is gone.
+func (p *Part) VerifyAll() error {
+	for i := range p.have {
+		ok, err := p.verifyChunk(i)
+		if err != nil {
+			return err
+		}
+		p.have[i] = ok
+	}
+	return p.saveState()
+}
+
+// Missing returns the indices of chunks still needed, in order.
+func (p *Part) Missing() []int {
+	var out []int
+	for i, ok := range p.have {
+		if !ok {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+// Have reports whether chunk i is present and verified.
+func (p *Part) Have(i int) bool { return i >= 0 && i < len(p.have) && p.have[i] }
+
+// BytesHave returns how many verified bytes are on disk.
+func (p *Part) BytesHave() uint64 {
+	var n uint64
+	for i, ok := range p.have {
+		if ok {
+			_, l := p.file.ChunkRange(i)
+			n += l
+		}
+	}
+	return n
+}
+
+// WriteChunk verifies b against the manifest and writes it at chunk i.
+//
+// Verification happens before the write, so a chunk that fails never reaches
+// the file and never has to be un-written.
+func (p *Part) WriteChunk(i int, b []byte) error {
+	if i < 0 || i >= len(p.have) {
+		return fmt.Errorf("dropfs: chunk index %d out of range", i)
+	}
+	off, n := p.file.ChunkRange(i)
+	if uint64(len(b)) != n {
+		return fmt.Errorf("dropfs: chunk %d is %d bytes, want %d", i, len(b), n)
+	}
+	if got := wire.HashChunk(b); got != p.file.Chunks[i] {
+		return fmt.Errorf("dropfs: chunk %d failed its hash check", i)
+	}
+	if _, err := p.f.WriteAt(b, int64(off)); err != nil {
+		return fmt.Errorf("dropfs: writing %s: %w", p.partPath, err)
+	}
+	p.have[i] = true
+	return nil
+}
+
+// saveState writes the sidecar.
+func (p *Part) saveState() error {
+	st := state{
+		V:         stateVersion,
+		Name:      p.name,
+		Size:      p.file.Size,
+		ChunkSize: p.file.ChunkSize,
+		Digest:    p.digest,
+	}
+	for i, ok := range p.have {
+		if ok {
+			st.Have = append(st.Have, i)
+		}
+	}
+	b, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(p.statPath, b, 0o600)
+}
+
+// Sync flushes file data and the sidecar, so an interrupted transfer resumes
+// from what actually reached the disk.
+func (p *Part) Sync() error {
+	if err := p.f.Sync(); err != nil {
+		return err
+	}
+	return p.saveState()
+}
+
+// Complete reports whether every chunk is present.
+func (p *Part) Complete() bool {
+	for _, ok := range p.have {
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// Finish verifies completeness, truncates to the declared size, renames the
+// .part file into place and removes the sidecar. It returns the final path.
+func (p *Part) Finish() (string, error) {
+	if !p.Complete() {
+		return "", fmt.Errorf("dropfs: %s is incomplete: %d of %d chunks missing",
+			p.name, len(p.Missing()), len(p.have))
+	}
+	// A .part file grown by an earlier, longer version of the same name could
+	// be larger than the manifest says. Truncate before publishing it.
+	if err := p.f.Truncate(int64(p.file.Size)); err != nil {
+		return "", fmt.Errorf("dropfs: %w", err)
+	}
+	if err := p.f.Sync(); err != nil {
+		return "", fmt.Errorf("dropfs: %w", err)
+	}
+	if err := p.f.Close(); err != nil {
+		return "", fmt.Errorf("dropfs: %w", err)
+	}
+	p.f = nil
+
+	final, err := UniquePath(p.dir, p.name)
+	if err != nil {
+		return "", err
+	}
+	if err := os.Rename(p.partPath, final); err != nil {
+		return "", fmt.Errorf("dropfs: %w", err)
+	}
+	os.Remove(p.statPath)
+	return final, nil
+}
+
+// Close releases the file without finishing the download. The .part file and
+// sidecar stay on disk so a later run can resume.
+func (p *Part) Close() error {
+	if p.f == nil {
+		return nil
+	}
+	err := p.saveState()
+	if cerr := p.f.Close(); err == nil {
+		err = cerr
+	}
+	p.f = nil
+	return err
+}
+
+// UniquePath returns dir/name, or dir/name (2), dir/name (3)... if taken.
+//
+// Never overwriting an existing file is deliberate: the name comes from the
+// peer, and a transfer should not be able to replace something the recipient
+// already had.
+func UniquePath(dir, name string) (string, error) {
+	base := filepath.Join(dir, name)
+	if _, err := os.Stat(base); errors.Is(err, os.ErrNotExist) {
+		return base, nil
+	}
+	ext := filepath.Ext(name)
+	stem := name[:len(name)-len(ext)]
+	for i := 2; i < 1000; i++ {
+		p := filepath.Join(dir, fmt.Sprintf("%s (%d)%s", stem, i, ext))
+		if _, err := os.Stat(p); errors.Is(err, os.ErrNotExist) {
+			return p, nil
+		}
+	}
+	return "", fmt.Errorf("dropfs: too many files named like %q in %s", name, dir)
+}

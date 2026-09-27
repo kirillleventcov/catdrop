@@ -1,0 +1,56 @@
+[Unit]
+Description=DERP relay for catdrop
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# -verify-clients is deliberately absent.
+#
+# That mode authenticates connecting clients against a local tailscaled socket
+# and a tailnet, which is exactly the control plane catdrop exists to avoid: it
+# would require every sender and recipient to be on your tailnet. The relay is
+# therefore open, and that is the intended design -- it only ever forwards
+# ciphertext it cannot read, and it cannot originate traffic.
+#
+# -a :443 serves DERP over HTTPS, which is also how browsers reach it (over
+# WebSockets). -stun runs the STUN server that lets native peers discover
+# their public address and attempt a direct path.
+ExecStart=/usr/local/bin/derper \
+  --hostname=@HOSTNAME@ \
+  --certmode=letsencrypt \
+  --certdir=/var/lib/derper/certs \
+  --acme-email=@CERT_EMAIL@ \
+  --a=:443 \
+  --stun \
+  --stun-port=3478
+
+User=derper
+Group=derper
+Restart=always
+RestartSec=5
+
+# Binding 443 without running as root.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+
+StateDirectory=derper
+WorkingDirectory=/var/lib/derper
+
+# The relay handles traffic from anyone holding a token, so give it as little
+# of the host as it can run with.
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ReadWritePaths=/var/lib/derper
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+
+[Install]
+WantedBy=multi-user.target

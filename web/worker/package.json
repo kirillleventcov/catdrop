@@ -1,0 +1,17 @@
+{
+  "name": "catdrop-web-worker",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "upload": "wrangler r2 object put catdrop-wasm/main.wasm --file=../public/main.wasm --content-type=application/wasm && wrangler r2 object put catdrop-wasm/main.wasm.zst --file=../public/main.wasm.zst --content-type=application/wasm && wrangler r2 object put catdrop-wasm/main.wasm.gz --file=../public/main.wasm.gz --content-type=application/wasm",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250109.0",
+    "typescript": "^5.7.0",
+    "wrangler": "^4.0.0"
+  }
+}

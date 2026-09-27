@@ -1,0 +1,36 @@
+name = "catdrop-broker"
+main = "src/index.ts"
+compatibility_date = "2026-08-01"
+
+# Request logging is off. By default the platform sees both parties' IP
+# addresses on every request; this stops catdrop's own Worker from adding them to
+# a durable log. It does NOT stop Cloudflare's own edge logging, and it cannot.
+# See README.md -- this is a real, documented gap, not a solved problem.
+[observability]
+enabled = false
+
+[[d1_databases]]
+binding = "DB"
+database_name = "catdrop"
+database_id = "REPLACE_WITH_YOUR_DATABASE_ID"
+
+[vars]
+# Maximum invitation lifetime the broker will accept, in seconds.
+MAX_TTL_SECONDS = "86400"
+# Requests allowed per window, per source, for POST /api/i.
+RATE_LIMIT_MAX = "20"
+RATE_LIMIT_WINDOW_SECONDS = "300"
+# Origin allowed to call the API from a browser. Set to your web app's origin.
+# "*" is acceptable here only because every request is unauthenticated and
+# carries no cookies; there is no session for another site to ride on.
+ALLOWED_ORIGIN = "*"
+
+# RATE_LIMIT_SALT is a secret, not a var. Set it with:
+#   wrangler secret put RATE_LIMIT_SALT
+# It must be long and random. Rotating it resets all counters, which is
+# harmless, and makes older counter rows permanently unlinkable.
+
+# Purge expired rows hourly. Expiry is also enforced on every read, so a
+# missed run delays cleanup without ever serving something expired.
+[triggers]
+crons = ["17 * * * *"]

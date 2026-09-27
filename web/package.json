@@ -1,0 +1,26 @@
+{
+  "name": "catdrop-web",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "wasm": "cd .. && go run ./cmd/catdropwasmbuild -out web/public",
+    "build": "bun run wasm && bun run bundle",
+    "bundle": "bun build ./src/main.tsx --outdir=./public --target=browser --minify --define:process.env.NODE_ENV='\"production\"'",
+    "dev": "bun build ./src/main.tsx --outdir=./public --target=browser --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@noble/ciphers": "^1.2.0",
+    "@noble/hashes": "^1.7.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@types/bun": "^1.4.0",
+    "typescript": "^5.7.0"
+  }
+}

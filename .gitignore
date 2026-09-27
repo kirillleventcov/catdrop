@@ -1,0 +1,57 @@
+# tailcat is a Go module dependency, pinned by commit in go.mod and fetched
+# from the module proxy. Do not check a copy of it into this tree; read it
+# from the module cache instead:
+#
+#   go list -m -f '{{.Dir}}' github.com/tailscale/tailcat
+#
+/tailcat/
+
+# --- Built binaries ----------------------------------------------------------
+/catdropd
+/catdrop
+/catdropwasmbuild
+
+# --- Build output ------------------------------------------------------------
+# main.wasm is 25 MiB and is rebuilt from source (cmd/catdropwasmbuild); the app
+# bundle and the toolchain's wasm_exec.js are copies.
+/web/public/main.wasm
+/web/public/main.wasm.zst
+/web/public/main.wasm.gz
+/web/public/main.js
+/web/public/main.js.map
+/web/public/wasm_exec.js
+
+node_modules/
+.wrangler/
+.dev.vars
+
+# Go
+*.test
+*.out
+/coverage.*
+
+# --- Secrets -----------------------------------------------------------------
+# Node identities are private keys.
+*.private.json
+client.key
+*.pem
+*.key
+.env
+.env.*
+
+# --- Editors and OS ----------------------------------------------------------
+.DS_Store
+Thumbs.db
+*~
+*.swp
+*.swo
+.idea/
+.vscode/
+*.code-workspace
+
+# --- Scratch -----------------------------------------------------------------
+/tmp/
+/scratch/
+
+# Local test relay (scripts/local-relay.sh): a self-signed cert and a region file.
+/.local-relay/
