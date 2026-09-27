@@ -2,6 +2,9 @@ package transport
 
 import (
 	"context"
+	"crypto/hkdf"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -58,6 +61,35 @@ func (id *ClientIdentity) MarshalText() ([]byte, error) { return id.priv.Marshal
 // UnmarshalText restores an identity written by MarshalText.
 func (id *ClientIdentity) UnmarshalText(b []byte) error { return id.priv.UnmarshalText(b) }
 
+// ForInvitation returns the identity to present for one invitation, derived
+// from id, the invitation's token and its session secret.
+//
+// A relay sees the key each client connects with. A client that used one key
+// for everything would let the relay tell that sessions for different
+// invitations share a recipient, even with a proxy hiding the recipient's
+// address. The derived key differs for every invitation, yet is the same on
+// every reconnect for one invitation, as a sender that has locked its
+// allowlist requires for resume.
+//
+// It is the wrong key for an invitation whose sender admits only id's own
+// key, given in advance (catdropd --allow): that sender drops any other key
+// silently.
+func (id *ClientIdentity) ForInvitation(t Token, secret []byte) (*ClientIdentity, error) {
+	priv := id.priv.Raw32()
+	k, err := hkdf.Key(sha256.New, priv[:], secret, "catdrop per-invitation client key v1\x00"+string(t), 32)
+	if err != nil {
+		return nil, fmt.Errorf("transport: deriving a client key: %w", err)
+	}
+	// Clamp it as a Curve25519 private key, as key.NewNode does.
+	k[0] &= 248
+	k[31] = (k[31] & 127) | 64
+	out := &ClientIdentity{}
+	if err := out.UnmarshalText([]byte("privkey:" + hex.EncodeToString(k))); err != nil {
+		return nil, fmt.Errorf("transport: deriving a client key: %w", err)
+	}
+	return out, nil
+}
+
 // closeFlush is how long Close lets the client's own TCP stack keep running
 // after the stream was closed, before the WireGuard engine is torn down.
 //
@@ -98,11 +130,17 @@ func NewClient(opts ClientOptions) (Client, error) {
 	if opts.Verbose && opts.Logf != nil {
 		logf = logger.Logf(opts.Logf)
 	}
-	noteStarted()
+	token := opts.Token
+	if p := noteStarted(); p != nil {
+		var err error
+		if token, err = viaToken(p, token); err != nil {
+			return nil, err
+		}
+	}
 	return &tcClient{
 		priv: priv,
 		cl: &tailcat.Client{
-			Server: tailcat.ConnBlob(opts.Token),
+			Server: tailcat.ConnBlob(token),
 			Key:    priv,
 			Logf:   logf,
 			// DERPMapURL is deliberately unset. catdrop's tokens always embed an

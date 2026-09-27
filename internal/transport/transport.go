@@ -129,3 +129,6 @@ type Client interface {
 type Dialer interface {
 	Dial(ctx context.Context, t Token, port uint16) (net.Conn, error)
 }
+
+// DialFunc opens a connection to addr, the way net.Dialer.DialContext does.
+type DialFunc func(ctx context.Context, network, addr string) (net.Conn, error)

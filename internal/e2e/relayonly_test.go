@@ -43,24 +43,15 @@ func TestRelayOnlyHidesAddresses(t *testing.T) {
 		// Relay-only mode is process-wide and one-way, and every other test
 		// here runs in the default mode, so the check itself runs in a fresh
 		// copy of this test binary.
-		t.Parallel()
-		cmd := exec.Command(os.Args[0], "-test.run=^TestRelayOnlyHidesAddresses$", "-test.v", "-test.count=1")
-		cmd.Env = append(os.Environ(), relayOnlyChild+"=1")
-		out, err := cmd.CombinedOutput()
-		t.Logf("relay-only process:\n%s", out)
-		if err != nil {
-			t.Fatalf("relay-only process failed: %v", err)
-		}
-		if !strings.Contains(string(out), "--- PASS: TestRelayOnlyHidesAddresses") {
-			t.Fatal("the relay-only process did not run the test")
-		}
+		runInChild(t, relayOnlyChild)
 		return
 	}
 
 	if err := transport.EnableRelayOnly(); err != nil {
 		t.Fatal(err)
 	}
-	tap, size, closeAll := transferThroughTap(t)
+	region, tap := tappedRelay(t, "")
+	size, closeAll := transferThroughTap(t, region, tap)
 	defer closeAll()
 
 	time.Sleep(leakWatch)
@@ -92,7 +83,8 @@ func TestRelayOnlyHidesAddresses(t *testing.T) {
 func TestAddressesReachPeerByDefault(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
-	tap, _, closeAll := transferThroughTap(t)
+	region, tap := tappedRelay(t, "")
+	_, closeAll := transferThroughTap(t, region, tap)
 	defer closeAll()
 
 	deadline := time.Now().Add(leakWatch)
@@ -114,13 +106,30 @@ func TestAddressesReachPeerByDefault(t *testing.T) {
 	}
 }
 
-// transferThroughTap downloads a multi-chunk file through a tapped relay and
-// checks it arrived intact. It returns the tap, the file's size, and a func
-// that closes the session, which callers defer so the tunnel stays up while
-// they keep watching.
-func transferThroughTap(t *testing.T) (*relayTap, int, func()) {
+// runInChild runs the calling test in a fresh copy of this test binary, with
+// env set in its environment, and fails if it fails there. Tests that switch
+// on a process-wide mode use it so the rest of the package keeps the default.
+func runInChild(t *testing.T, env string) {
 	t.Helper()
-	region, tap := tappedRelay(t)
+	t.Parallel()
+	cmd := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$", "-test.v", "-test.count=1")
+	cmd.Env = append(os.Environ(), env+"=1")
+	out, err := cmd.CombinedOutput()
+	t.Logf("child process:\n%s", out)
+	if err != nil {
+		t.Fatalf("child process failed: %v", err)
+	}
+	if !strings.Contains(string(out), "--- PASS: "+t.Name()) {
+		t.Fatal("the child process did not run the test")
+	}
+}
+
+// transferThroughTap downloads a multi-chunk file through the tapped relay
+// in region and checks it arrived intact. It returns the file's size and a
+// func that closes the session, which callers defer so the tunnel stays up
+// while they keep watching.
+func transferThroughTap(t *testing.T, region []byte, tap *relayTap) (int, func()) {
+	t.Helper()
 
 	p := randFile(t, t.TempDir(), "f.bin", wire.ChunkSize*2+4096)
 	want, err := os.ReadFile(p)
@@ -156,5 +165,5 @@ func transferThroughTap(t *testing.T) (*relayTap, int, func()) {
 		closeAll()
 		t.Fatal("the downloaded file does not match the original")
 	}
-	return tap, len(want), closeAll
+	return len(want), closeAll
 }

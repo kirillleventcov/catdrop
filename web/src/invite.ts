@@ -18,6 +18,12 @@ export interface Payload {
   session_secret: string;
   port: number;
   hint?: string;
+  /**
+   * Set when the sender admits only recipient keys given in advance. It
+   * matters to a CLI recipient behind a proxy, which otherwise presents a key
+   * derived for the invitation; the browser always presents its own key.
+   */
+  allowlisted?: boolean;
 }
 
 /** parseFragmentKey reads the 256-bit key from a URL fragment. */

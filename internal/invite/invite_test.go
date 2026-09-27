@@ -19,6 +19,7 @@ func TestSealOpenRoundTrip(t *testing.T) {
 		SessionSecret: EncodeSecret(s),
 		Port:          8080,
 		Hint:          "3 files, 240 MB",
+		Allowlisted:   true,
 	}
 	c, err := Seal(k, p)
 	if err != nil {
@@ -29,7 +30,7 @@ func TestSealOpenRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Token != p.Token || got.Port != p.Port || got.Hint != p.Hint {
+	if got.Token != p.Token || got.Port != p.Port || got.Hint != p.Hint || got.Allowlisted != p.Allowlisted {
 		t.Errorf("round trip changed the payload: %+v", got)
 	}
 	gs, err := DecodeSecret(got.SessionSecret)
@@ -131,6 +132,12 @@ func TestDirectInvitation(t *testing.T) {
 	}
 	if _, err := DecodeDirect(DirectPrefix + b64.EncodeToString([]byte(`{"v":1}`))); err == nil {
 		t.Error("an invitation with no token was accepted")
+	}
+
+	// An invitation from before Allowlisted existed opens as not allowlisted.
+	old, err := DecodeDirect(DirectPrefix + b64.EncodeToString([]byte(`{"v":1,"token":"tcabc","port":8080}`)))
+	if err != nil || old.Allowlisted {
+		t.Errorf("an invitation without the field: %+v, %v", old, err)
 	}
 }
 

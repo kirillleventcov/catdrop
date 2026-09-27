@@ -190,7 +190,14 @@ func Listen(opts ListenOptions) (Listener, error) {
 		}
 		allowed = append(allowed, k)
 	}
-	noteStarted()
+	reg := opts.Identity.pk.Public.Region[0]
+	if p := noteStarted(); p != nil {
+		var err error
+		if reg, err = viaRegion(p, reg, true); err != nil {
+			return nil, err
+		}
+		p.announce(reg.Nodes[0].HostName)
+	}
 
 	l := &tcListener{
 		port: opts.Port,
@@ -207,7 +214,7 @@ func Listen(opts ListenOptions) (Listener, error) {
 	l.srv = &tailcat.Server{
 		Key:    priv,
 		Logf:   tclogf,
-		Region: opts.Identity.pk.Public.Region[0],
+		Region: reg,
 
 		// Tightens the packet filter to just this one port. Anything else
 		// from the tunnel is dropped before netstack and gets no RST, so a

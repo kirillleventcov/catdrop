@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"github.com/kirillleventcov/catdrop/internal/invite"
 	"github.com/kirillleventcov/catdrop/internal/session"
 	"github.com/kirillleventcov/catdrop/internal/transport"
+	"github.com/kirillleventcov/catdrop/internal/via"
 	"github.com/kirillleventcov/catdrop/internal/wire"
 )
 
@@ -31,6 +33,7 @@ var (
 	flagVerbose   = flag.Bool("verbose", false, "enable tailcat's own logging; this writes peer public keys and IP addresses")
 	flagYes       = flag.Bool("yes", false, "do not ask before downloading")
 	flagRelayOnly = flag.Bool("relay-only", false, "send everything through the relay and never tell the sender this machine's IP addresses; the relay still sees them")
+	flagVia       = flag.String("via", "", "reach the relay and the broker through this SOCKS5 proxy, e.g. socks5://127.0.0.1:9050 for Tor, so they see its address instead of this machine's; requires --relay-only")
 )
 
 func main() {
@@ -101,7 +104,11 @@ func cmdKey() error {
 }
 
 func cmdGet(link string) error {
-	p, err := resolve(link)
+	hc, err := setupNetwork()
+	if err != nil {
+		return err
+	}
+	p, err := resolve(link, hc)
 	if err != nil {
 		return err
 	}
@@ -155,7 +162,11 @@ func cmdGet(link string) error {
 }
 
 func cmdPut(link, path string) error {
-	p, err := resolve(link)
+	hc, err := setupNetwork()
+	if err != nil {
+		return err
+	}
+	p, err := resolve(link, hc)
 	if err != nil {
 		return err
 	}
@@ -188,9 +199,44 @@ func cmdPut(link, path string) error {
 	return nil
 }
 
+// setupNetwork applies --relay-only and --via, which must happen before
+// anything touches the network, and returns the HTTP client for the broker
+// (nil for the default one).
+func setupNetwork() (*http.Client, error) {
+	var proxy *via.Proxy
+	if *flagVia != "" {
+		if !*flagRelayOnly {
+			return nil, errors.New("--via requires --relay-only: without it the sender is told this machine's addresses, " +
+				"so hiding them from the relay would achieve little")
+		}
+		var err error
+		if proxy, err = via.Parse(*flagVia); err != nil {
+			return nil, err
+		}
+	}
+	if *flagRelayOnly {
+		if err := transport.EnableRelayOnly(); err != nil {
+			return nil, err
+		}
+		if proxy == nil {
+			logf("relay-only: the sender is not told this machine's addresses; the relay still sees its IP")
+		}
+	}
+	if proxy == nil {
+		return nil, nil
+	}
+	if err := transport.EnableVia(proxy.DialContext); err != nil {
+		return nil, err
+	}
+	logf("relay-only via %s: the sender is not told this machine's addresses, "+
+		"and the relay and the broker see the proxy's", proxy)
+	return proxy.HTTPClient(), nil
+}
+
 // resolve turns an invitation string into its payload, fetching and
-// decrypting it from the broker when the invitation is a link.
-func resolve(link string) (*invite.Payload, error) {
+// decrypting it from the broker when the invitation is a link. hc, if
+// non-nil, is the HTTP client for the broker.
+func resolve(link string, hc *http.Client) (*invite.Payload, error) {
 	link = strings.TrimSpace(link)
 	if invite.IsDirect(link) {
 		return invite.DecodeDirect(link)
@@ -202,7 +248,7 @@ func resolve(link string) (*invite.Payload, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	b := &invite.Broker{BaseURL: base}
+	b := &invite.Broker{BaseURL: base, HTTPClient: hc}
 	// Fetching consumes a use. If the sender set max-uses to 1, the stored
 	// copy is gone after this, which stops anyone else from opening the link
 	// but does NOT stop us from reconnecting: the token is already in hand.
@@ -218,22 +264,31 @@ func resolve(link string) (*invite.Payload, error) {
 
 // connect brings up the tunnel and completes the session handshake.
 func connect(ctx context.Context, p *invite.Payload) (*session.Client, func(), error) {
+	secret, err := invite.DecodeSecret(p.SessionSecret)
+	if err != nil {
+		return nil, nil, err
+	}
+
 	var id *transport.ClientIdentity
 	if !*flagEphemeral {
-		var err error
 		if id, err = loadOrCreateIdentity(); err != nil {
+			return nil, nil, err
+		}
+	}
+	// Behind a proxy the relay no longer sees this machine's address, but it
+	// would still see the same key in every session. So present one derived
+	// for this invitation, unless the sender admits only the persistent key.
+	if id != nil && *flagVia != "" {
+		if p.Allowlisted {
+			logf("the sender bound this invitation to this client's own key (catdropd --allow), " +
+				"so the relay can tell this session has the same recipient as others that use it")
+		} else if id, err = id.ForInvitation(transport.Token(p.Token), secret[:]); err != nil {
 			return nil, nil, err
 		}
 	}
 
 	if *flagVerbose {
 		logf("WARNING: --verbose writes peer public keys and IP addresses to stderr")
-	}
-	if *flagRelayOnly {
-		if err := transport.EnableRelayOnly(); err != nil {
-			return nil, nil, err
-		}
-		logf("relay-only: the sender is not told this machine's addresses; the relay still sees its IP")
 	}
 
 	cl, err := transport.NewClient(transport.ClientOptions{
@@ -251,13 +306,6 @@ func connect(ctx context.Context, p *invite.Payload) (*session.Client, func(), e
 	defer cancel()
 	conn, err := cl.Dial(dctx, p.Port)
 	if err != nil {
-		cl.Close()
-		return nil, nil, err
-	}
-
-	secret, err := invite.DecodeSecret(p.SessionSecret)
-	if err != nil {
-		conn.Close()
 		cl.Close()
 		return nil, nil, err
 	}

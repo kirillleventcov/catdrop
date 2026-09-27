@@ -54,6 +54,13 @@ type Payload struct {
 	// It is the one field visible to anyone who obtains both the id and the
 	// fragment key, so keep it short and non-identifying.
 	Hint string `json:"hint,omitempty"`
+
+	// Allowlisted is set when the sender admits only recipient keys it was
+	// given in advance (catdropd --allow). Such a recipient has to present
+	// its own persistent key, not one derived for this invitation.
+	//
+	// It is optional, so an invitation without it still opens everywhere.
+	Allowlisted bool `json:"allowlisted,omitempty"`
 }
 
 // Key is the 256-bit fragment key.

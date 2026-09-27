@@ -36,7 +36,8 @@ import (
 //
 // It terminates the endpoints' TLS itself, which works because the test
 // relay's node is marked InsecureForTests, and opens its own TLS connection
-// to the real relay for each one.
+// to the real relay for each one. It also records where each connection
+// came from, which is the address the relay would see.
 //
 // Disco messages, the only relayed packets that carry addresses, are sealed
 // between the two peers' disco keys. tailcat reuses each node key as its disco
@@ -75,11 +76,18 @@ type tapReport struct {
 	MeowMatch bool
 	// ToClient and ToServer count relayed WireGuard transport-data bytes.
 	ToClient, ToServer int64
+	// Sources lists the address of every connection that reached the relay,
+	// DERP or otherwise, in the order they arrived.
+	Sources []string
 }
 
 // tappedRelay starts a local DERP relay behind a tap and returns the relay
 // region, as JSON, that sends both peers through the tap.
-func tappedRelay(t *testing.T) ([]byte, *relayTap) {
+//
+// If host is not empty, the region names the relay by that hostname alone,
+// as a real one is named, instead of by IP address. Whoever connects then has
+// to resolve host to 127.0.0.1 themselves.
+func tappedRelay(t *testing.T, host string) ([]byte, *relayTap) {
 	t.Helper()
 	dm := integration.RunDERPAndSTUN(t, logger.Discard, "127.0.0.1")
 	reg := dm.Regions[1]
@@ -103,6 +111,10 @@ func tappedRelay(t *testing.T) ([]byte, *relayTap) {
 	go tap.accept()
 
 	n.DERPPort = ln.Addr().(*net.TCPAddr).Port
+	if host != "" {
+		n.HostName = host
+		n.IPv4, n.IPv6, n.STUNTestIP = "", "", ""
+	}
 	b, err := json.Marshal(reg)
 	if err != nil {
 		t.Fatal(err)
@@ -155,6 +167,9 @@ func (tp *relayTap) accept() {
 		if err != nil {
 			return
 		}
+		tp.mu.Lock()
+		tp.rep.Sources = append(tp.rep.Sources, c.RemoteAddr().String())
+		tp.mu.Unlock()
 		go tp.serve(c)
 	}
 }
@@ -340,6 +355,7 @@ func (tp *relayTap) report() tapReport {
 	r := tp.rep
 	r.Addrs = append([]string(nil), r.Addrs...)
 	r.Odd = append([]string(nil), r.Odd...)
+	r.Sources = append([]string(nil), r.Sources...)
 
 	ours := tp.disco.Public()
 	for _, m := range tp.sealed {

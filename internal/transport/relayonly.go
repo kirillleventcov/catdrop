@@ -27,7 +27,8 @@ var relayOnlyKnobs = []string{"TS_DEBUG_ALWAYS_USE_DERP", "TS_DEBUG_OMIT_LOCAL_A
 var (
 	modeMu    sync.Mutex
 	relayOnly bool
-	started   bool // a Listen or NewClient has run in this process
+	started   bool          // a Listen or NewClient has run in this process
+	viaProxy  *connectProxy // set by EnableVia
 )
 
 // EnableRelayOnly makes every tunnel this process starts carry all traffic
@@ -35,7 +36,8 @@ var (
 //
 // It protects this side only: a peer that does not enable it still sends its
 // own addresses, though nothing here will ever use them. The relay still sees
-// this machine's IP, because the connection to it comes from there.
+// this machine's IP, because the connection to it comes from there, unless
+// EnableVia sends that connection through a proxy.
 //
 // It is process-wide and one-way, because the knobs underneath it are, and it
 // must be called before the first Listen or NewClient. A tunnel already
@@ -61,9 +63,10 @@ func EnableRelayOnly() error {
 }
 
 // noteStarted records that a tunnel exists, which closes the window for
-// EnableRelayOnly.
-func noteStarted() {
+// EnableRelayOnly and EnableVia, and returns the proxy EnableVia set, if any.
+func noteStarted() *connectProxy {
 	modeMu.Lock()
 	defer modeMu.Unlock()
 	started = true
+	return viaProxy
 }

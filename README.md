@@ -155,6 +155,10 @@ $ catdropd --relay=derp.example.com --allow=nodekey:cfb6bf...ddfd16 report.pdf
 `--no-lock` turns the first-contact pin off, for when you really do want to
 serve several people from one invitation.
 
+A key printed in advance is the same in every session, so with `--allow` a
+relay can tell that sessions share a recipient even when `--via` hides where
+they come from (see [Keys and identities](#keys-and-identities)).
+
 ### Short links and the browser
 
 A direct invitation is long and has no expiry. If you host the two Cloudflare
@@ -272,6 +276,14 @@ key is dropped silently at the handshake. A recipient that regenerated its key
 could never resume, which is exactly when resuming matters. `--ephemeral` uses
 a throwaway key anyway, and breaks resume.
 
+**With `--via`, `catdrop` presents a key derived for each invitation.** A
+relay sees every client's key, so one persistent key would let it tell that
+sessions for different invitations share a recipient, whatever address they
+come from. The derived key comes from the persistent one and the invitation,
+so it is the same on every reconnect and resume still works. The exception is
+an invitation the sender bound to your printed key with `--allow`: that key is
+the only one it admits, so `catdrop` presents it and says so.
+
 **The invitation is a bearer capability.** It contains the session secret, so
 whoever holds it can connect until the sender locks. Share it the way you
 would share a password.
@@ -296,6 +308,11 @@ else.
   recipient any of your addresses; on `catdrop` it does the same for a
   recipient. It hides you from the peer, not from the relay (see
   [Known limits](#known-limits)).
+- **The relay and the broker learning your IP address, if you also pass
+  `--via`.** `--via=socks5://127.0.0.1:9050` sends the connection to the relay
+  and every request to the broker through a SOCKS5 proxy such as Tor, and
+  lets the proxy resolve their hostnames. They see the proxy's address
+  instead of yours. It requires `--relay-only`.
 
 **Not protected against:**
 
@@ -312,6 +329,10 @@ else.
   destination public keys, byte counts and timing. If you run it, you are that
   observer, and so is whoever can compel or compromise your VPS provider.
   `--relay-only` does not change this; it hands the relay every byte.
+  `--via` swaps your address for the proxy's and gives a recipient a
+  different key for each invitation, but an invitation bound with `--allow`
+  still carries the recipient's one printed key, and the relay can link the
+  sessions that use it.
 - **A recipient who forwards the invitation.** Locking to the first client
   mitigates this; it does not eliminate it.
 - **Traffic analysis.** No padding, no cover traffic, no fixed-rate
@@ -421,6 +442,7 @@ catdropd --relay=<host> --receive=<dir> [flags]
 | `--ttl` | `1h` | How long the broker keeps the invitation. |
 | `--max-uses` | `1` | How many times it may be fetched from the broker. |
 | `--relay-only` | `false` | Send everything through the relay and never tell the recipient your IP addresses. The relay still sees them. |
+| `--via` | | Reach the relay and the broker through a SOCKS5 proxy, e.g. `socks5://127.0.0.1:9050` for Tor, so they see its address instead of yours. Requires `--relay-only`. |
 | `--verbose` | `false` | Enable tailcat's logging. **Writes peer keys and IP addresses.** |
 | `--identity` | | Reuse a saved key from `tailcat genkey`. Requires `--i-understand-saved-keys`. |
 
@@ -439,6 +461,7 @@ catdrop key                       print this client's public key
 | `--ephemeral` | `false` | Use a throwaway identity. Breaks resume. |
 | `--yes` | `false` | Do not ask before downloading. |
 | `--relay-only` | `false` | Send everything through the relay and never tell the sender your IP addresses. The relay still sees them. |
+| `--via` | | Reach the relay and the broker through a SOCKS5 proxy, e.g. `socks5://127.0.0.1:9050` for Tor, so they see its address instead of yours. Requires `--relay-only`. |
 | `--verbose` | `false` | Enable tailcat's logging. |
 
 ## Hacking on it
@@ -450,6 +473,7 @@ catdrop key                       print this client's public key
   internal/dropfs/      manifests, .part files, resume state
   internal/session/     the request/response conversation
   internal/invite/      sealed invitations and the broker client
+  internal/via/         the SOCKS5 proxy behind --via
   internal/e2e/         end-to-end tests over a real tunnel
   cmd/catdropd/         sender daemon
   cmd/catdrop/          command-line client
@@ -489,7 +513,11 @@ transfers through a real tunnel: manifest, chunked transfer, resume, receive
 mode, the allowlist lock, and the drain-on-exit behaviour. Relay-only mode is
 checked by a tap between the peers and the relay that reads every packet
 delivered, together with a control run showing the same tap does catch the
-addresses sent in the default mode.
+addresses sent in the default mode. `--via` is checked by the same tap with a
+relay whose hostname only a stand-in SOCKS proxy can resolve: the test fails
+on any connection to the relay that the proxy did not make, and on any lookup
+of that name by the local resolver. Its control run shows both are caught
+without `--via`.
 `testdata/wire-vectors.json` is checked by both the Go implementation and the
 TypeScript mirror, so the two cannot drift apart silently.
 
@@ -553,6 +581,16 @@ Not exercised by the automated tests; this is the manual path.
   reads every packet the relay delivers and fails on any address a peer is
   sent. Re-run `go test ./internal/e2e` on every tailcat or `tailscale.com`
   bump.
+- **`--via` hides your IP from the relay and the broker, nothing more.** The
+  proxy sees which relay and broker you use, when, and how much you send,
+  though not what. Tailscale's network checks probe the relay directly over
+  STUN and ICMP, which cannot cross a proxy, so `--via` aims those probes at
+  127.0.0.1. What vouches for that is the `--via` end-to-end test (see
+  [Tests](#tests)); re-run it on every bump as well.
+- **Without `--via`, the relay connection follows `HTTPS_PROXY`**, as the
+  broker requests always have. That is not a substitute for `--via`: it
+  honours `NO_PROXY` and skips relays on loopback addresses, so it can fall
+  back to connecting directly without telling you.
 
 ## Stability
 

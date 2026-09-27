@@ -10,6 +10,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net/http"
 	"os"
 	"os/signal"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"github.com/kirillleventcov/catdrop/internal/invite"
 	"github.com/kirillleventcov/catdrop/internal/session"
 	"github.com/kirillleventcov/catdrop/internal/transport"
+	"github.com/kirillleventcov/catdrop/internal/via"
 	"github.com/kirillleventcov/catdrop/internal/wire"
 )
 
@@ -45,6 +47,7 @@ var (
 	flagIUnder   = flag.Bool("i-understand-saved-keys", false, "required with --identity: acknowledge that a saved key makes the address reusable across runs")
 	flagHint     = flag.String("hint", "", "short description shown to the recipient before they connect; visible to anyone holding the whole link")
 	flagRelOnly  = flag.Bool("relay-only", false, "send everything through the relay and never tell the recipient this machine's IP addresses; the relay still sees them")
+	flagVia      = flag.String("via", "", "reach the relay and the broker through this SOCKS5 proxy, e.g. socks5://127.0.0.1:9050 for Tor, so they see its address instead of this machine's; requires --relay-only")
 
 	flagBroker  = flag.String("broker", "", "broker base URL, e.g. https://catdrop.example; if unset, a direct invitation is printed instead")
 	flagTTL     = flag.Duration("ttl", 1*time.Hour, "how long the broker keeps the invitation")
@@ -88,6 +91,17 @@ func run() error {
 	}
 	if *flagPort == 0 || *flagPort > 65535 {
 		return fmt.Errorf("--port %d is out of range", *flagPort)
+	}
+	var proxy *via.Proxy
+	if *flagVia != "" {
+		if !*flagRelOnly {
+			return errors.New("--via requires --relay-only: without it the recipient is told this machine's addresses, " +
+				"so hiding them from the relay would achieve little")
+		}
+		var err error
+		if proxy, err = via.Parse(*flagVia); err != nil {
+			return err
+		}
 	}
 
 	// Build what we are offering before starting anything, so a bad path
@@ -137,11 +151,22 @@ func run() error {
 		logf("WARNING: --verbose enables tailcat's logging, which writes peer public keys " +
 			"and IP addresses to stderr. Do not capture this into a log you keep.")
 	}
+	var brokerClient *http.Client
 	if *flagRelOnly {
 		if err := transport.EnableRelayOnly(); err != nil {
 			return err
 		}
-		logf("relay-only: the recipient is not told this machine's addresses; the relay still sees its IP")
+		if proxy == nil {
+			logf("relay-only: the recipient is not told this machine's addresses; the relay still sees its IP")
+		}
+	}
+	if proxy != nil {
+		if err := transport.EnableVia(proxy.DialContext); err != nil {
+			return err
+		}
+		brokerClient = proxy.HTTPClient()
+		logf("relay-only via %s: the recipient is not told this machine's addresses, "+
+			"and the relay and the broker see the proxy's", proxy)
 	}
 
 	lis, err := transport.Listen(transport.ListenOptions{
@@ -183,7 +208,7 @@ func run() error {
 	}
 
 	// Publish the invitation only once the server is actually accepting.
-	cleanup, err := publish(ctx, lis.Token(), secret, manifest, logf)
+	cleanup, err := publish(ctx, lis.Token(), secret, manifest, len(allowed) > 0, brokerClient, logf)
 	if err != nil {
 		return err
 	}
@@ -300,8 +325,11 @@ func parseAllowed(s string) ([]transport.PeerKey, error) {
 
 // publish seals the invitation and either posts it to the broker or prints it
 // directly. It returns a cleanup func that cancels a brokered invitation.
+//
+// allowlisted says the server admits only keys given with --allow. hc, if
+// non-nil, is the HTTP client for the broker.
 func publish(ctx context.Context, token transport.Token, secret [wire.SecretSize]byte,
-	m *wire.Manifest, logf func(string, ...any)) (func(), error) {
+	m *wire.Manifest, allowlisted bool, hc *http.Client, logf func(string, ...any)) (func(), error) {
 
 	hint := *flagHint
 	if hint == "" && m.Mode == wire.ModeSend {
@@ -313,6 +341,9 @@ func publish(ctx context.Context, token transport.Token, secret [wire.SecretSize
 		SessionSecret: invite.EncodeSecret(secret),
 		Port:          uint16(*flagPort),
 		Hint:          hint,
+		// Tells a recipient behind a proxy to present its persistent key,
+		// the one --allow names, instead of one derived for this invitation.
+		Allowlisted: allowlisted,
 	}
 
 	if *flagBroker == "" {
@@ -333,7 +364,7 @@ func publish(ctx context.Context, token transport.Token, secret [wire.SecretSize
 	if err != nil {
 		return nil, err
 	}
-	b := &invite.Broker{BaseURL: *flagBroker}
+	b := &invite.Broker{BaseURL: *flagBroker, HTTPClient: hc}
 	res, err := b.Put(ctx, sealed, *flagTTL, *flagMaxUses)
 	if err != nil {
 		return nil, err
