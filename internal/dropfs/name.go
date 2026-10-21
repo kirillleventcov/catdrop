@@ -36,7 +36,17 @@ func SafeName(name string) (string, error) {
 	name = strings.ReplaceAll(name, "\\", "/")
 	name = filepath.Base(name)
 
-	if name == "." || name == ".." || name == "/" {
+	// Bidirectional formatting characters reorder what follows them, so
+	// "photo\u202egpj.exe" displays as "photoexe.jpg" in a file manager.
+	// Dropping them changes how a name renders, never what it refers to.
+	name = strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Bidi_Control, r) {
+			return -1
+		}
+		return r
+	}, name)
+
+	if name == "" || name == "." || name == ".." || name == "/" {
 		return "", fmt.Errorf("dropfs: filename %q resolves to no file", name)
 	}
 	if strings.HasPrefix(name, ".") {

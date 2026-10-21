@@ -41,7 +41,7 @@ echo "==> Installing Go and build dependencies"
 apt-get update -qq
 apt-get install -y -qq curl ca-certificates git ufw
 
-GO_VERSION=1.27.1
+GO_VERSION=1.27.3
 if ! command -v go >/dev/null 2>&1; then
   curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz" -o /tmp/go.tar.gz
   rm -rf /usr/local/go

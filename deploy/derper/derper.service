@@ -14,8 +14,11 @@ Wants=network-online.target
 #
 # -a :443 serves DERP over HTTPS, which is also how browsers reach it (over
 # WebSockets). -stun runs the STUN server that lets native peers discover
-# their public address and attempt a direct path.
+# their public address and attempt a direct path. -c holds the relay's own
+# node key, created on first start; derper refuses to run without it as
+# anyone but root.
 ExecStart=/usr/local/bin/derper \
+  --c=/var/lib/derper/derper.key \
   --hostname=@HOSTNAME@ \
   --certmode=letsencrypt \
   --certdir=/var/lib/derper/certs \

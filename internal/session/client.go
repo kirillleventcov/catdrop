@@ -83,7 +83,7 @@ func (c *Client) hello() error {
 	case wire.TypeOK:
 		return nil
 	case wire.TypeErr:
-		return fmt.Errorf("session: server rejected this invitation: %s", p)
+		return fmt.Errorf("session: server rejected this invitation: %s", Printable(string(p)))
 	default:
 		return fmt.Errorf("%w: reply to HELLO was %v", wire.ErrProtocol, t)
 	}
@@ -102,7 +102,7 @@ func (c *Client) Manifest() (*wire.Manifest, error) {
 	case wire.TypeManifestRes:
 		return wire.DecodeManifest(p)
 	case wire.TypeErr:
-		return nil, fmt.Errorf("session: server refused the manifest: %s", p)
+		return nil, fmt.Errorf("session: server refused the manifest: %s", Printable(string(p)))
 	default:
 		return nil, fmt.Errorf("%w: reply to MANIFEST was %v", wire.ErrProtocol, t)
 	}
@@ -208,7 +208,7 @@ func (c *Client) fetchRun(f *wire.File, fi int, part *dropfs.Part, run chunkRun)
 			}
 			return nil
 		case wire.TypeErr:
-			return fmt.Errorf("session: server refused the range: %s", p)
+			return fmt.Errorf("session: server refused the range: %s", Printable(string(p)))
 		default:
 			return fmt.Errorf("%w: unexpected %v during a GET", wire.ErrProtocol, t)
 		}
@@ -281,7 +281,7 @@ func (c *Client) Upload(ctx context.Context, path string) error {
 	case wire.TypeOK:
 		return nil
 	case wire.TypeErr:
-		return fmt.Errorf("session: server rejected the upload: %s", p)
+		return fmt.Errorf("session: server rejected the upload: %s", Printable(string(p)))
 	default:
 		return fmt.Errorf("%w: reply to PUT_END was %v", wire.ErrProtocol, t)
 	}

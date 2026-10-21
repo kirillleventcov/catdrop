@@ -56,10 +56,12 @@ export default {
     }
 
     // An invitation URL is /i/<id>; the id is meaningful only to the page, so
-    // serve the app itself and let it read the path and the fragment.
+    // serve the app itself and let it read the path and the fragment. Ask for
+    // "/", not "/index.html": the assets binding answers the latter with a
+    // redirect to "/", and a browser following it would drop the /i/<id> path.
     if (/^\/i\/[A-Za-z0-9_-]{1,64}$/.test(url.pathname)) {
       return withSecurityHeaders(
-        await env.ASSETS.fetch(new Request(new URL("/index.html", url), req)),
+        await env.ASSETS.fetch(new Request(new URL("/", url), req)),
       );
     }
 
@@ -90,7 +92,9 @@ async function serveWasm(req: Request, env: Env): Promise<Response> {
     if (c.encoding) headers.set("Content-Encoding", c.encoding);
     if (obj.httpEtag) headers.set("ETag", obj.httpEtag);
 
-    return new Response(obj.body, { headers });
+    // The stored object is already compressed. Without "manual" the runtime
+    // would compress it again under the Content-Encoding set above.
+    return new Response(obj.body, { headers, encodeBody: "manual" });
   }
 
   return new Response("main.wasm is not in the bucket; run 'bun run upload'", { status: 503 });

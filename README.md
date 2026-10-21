@@ -44,7 +44,7 @@ catdrop: done
 
 ## Install
 
-There are no prebuilt binaries yet. Build from source with Go 1.26 or later;
+There are no prebuilt binaries yet. Build from source with Go 1.26.10 or later;
 tailcat is fetched from the module proxy at the commit `go.mod` pins, and
 nothing else is needed:
 

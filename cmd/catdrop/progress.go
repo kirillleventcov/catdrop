@@ -5,6 +5,8 @@ import (
 	"os"
 	"sync"
 	"time"
+
+	"github.com/kirillleventcov/catdrop/internal/session"
 )
 
 // progress renders a single-line transfer indicator on stderr.
@@ -57,7 +59,7 @@ func (p *progress) report(name string, done, total uint64) {
 		rate = fmt.Sprintf("  %s/s", humanBytes(uint64(float64(done-p.base)/elapsed)))
 	}
 	fmt.Fprintf(os.Stderr, "\r\033[K  %s  %5.1f%%  %s / %s%s",
-		name, pct, humanBytes(done), humanBytes(total), rate)
+		session.Printable(name), pct, humanBytes(done), humanBytes(total), rate)
 	p.shown = true
 }
 

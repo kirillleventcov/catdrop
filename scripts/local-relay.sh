@@ -4,10 +4,10 @@
 # a VPS, a hostname or a Let's Encrypt certificate.
 #
 # It builds the pinned derper, mints a self-signed certificate, starts the
-# relay on 127.0.0.1:3340 (DERP over HTTPS) and :3478 (STUN), and writes a
-# region file whose node entry pins the certificate by hash. Native peers
-# (catdropd, catdrop) trust that pin; a browser does not read it, so for the
-# browser client you must accept the certificate once by opening
+# relay on 127.0.0.1:3340 (DERP over HTTPS) and 127.0.0.1:3478 (STUN), and
+# writes a region file whose node entry pins the certificate by hash. Native
+# peers (catdropd, catdrop) trust that pin; a browser does not read it, so for
+# the browser client you must accept the certificate once by opening
 # https://127.0.0.1:3340 in that browser first.
 #
 # Usage:
@@ -61,8 +61,12 @@ cat >&2 <<MSG
 
     catdropd --relay-region=@$DIR/region.json --once <file>
 
-Starting derper on https://127.0.0.1:3340 (DERP) and udp/3478 (STUN). Ctrl-C stops it.
+Starting derper on https://127.0.0.1:3340 (DERP) and 127.0.0.1:3478/udp (STUN). Ctrl-C stops it.
 MSG
 
-exec "$GOBIN/derper" --dev --certmode=manual --certdir="$DIR/certs" --hostname=127.0.0.1 \
+# Not --dev: that listens on every interface, which would offer an open relay
+# to the local network. -a pins both DERP and STUN to loopback, and -c is the
+# relay's own key, which --dev would otherwise have generated in memory.
+exec "$GOBIN/derper" -a 127.0.0.1:3340 -c "$DIR/derper.key" \
+  --certmode=manual --certdir="$DIR/certs" --hostname=127.0.0.1 \
   --http-port=-1 --stun-port=3478

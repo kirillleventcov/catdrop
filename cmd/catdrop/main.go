@@ -115,7 +115,7 @@ func cmdGet(link string) error {
 		return err
 	}
 	if p.Hint != "" {
-		logf("the sender describes this as: %s", p.Hint)
+		logf("the sender describes this as: %s", session.Printable(p.Hint))
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -140,7 +140,7 @@ func cmdGet(link string) error {
 
 	fmt.Fprintf(os.Stderr, "\nOffered: %d file(s), %s total\n", len(m.Files), humanBytes(m.TotalSize))
 	for i := range m.Files {
-		fmt.Fprintf(os.Stderr, "  %s  (%s)\n", m.Files[i].Name, humanBytes(m.Files[i].Size))
+		fmt.Fprintf(os.Stderr, "  %s  (%s)\n", session.Printable(m.Files[i].Name), humanBytes(m.Files[i].Size))
 	}
 	fmt.Fprintln(os.Stderr)
 	if !*flagYes && !confirm("Download into "+*flagOut+"?") {
@@ -157,7 +157,7 @@ func cmdGet(link string) error {
 			return err
 		}
 		pr.clear()
-		fmt.Fprintf(os.Stderr, "  saved %s\n", path)
+		fmt.Fprintf(os.Stderr, "  saved %s\n", session.Printable(path))
 	}
 	logf("done")
 	return nil
@@ -340,14 +340,13 @@ func connect(ctx context.Context, p *invite.Payload) (*session.Client, func(), e
 		return nil, nil, err
 	}
 
-	var peerKey transport.PeerKey
-	if id != nil {
-		peerKey = id.PeerKey()
-	}
+	// The key the tunnel actually uses, ephemeral or not: without it in HELLO
+	// the sender cannot lock its transport to this client, and anyone else
+	// holding the invitation could still complete a handshake.
 	sc, err := session.NewClient(session.ClientConfig{
 		Conn:    conn,
 		Secret:  secret,
-		PeerKey: peerKey,
+		PeerKey: cl.PeerKey(),
 		Logf:    logf,
 	})
 	if err != nil {

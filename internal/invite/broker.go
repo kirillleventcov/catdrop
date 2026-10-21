@@ -147,5 +147,7 @@ func brokerError(resp *http.Response) error {
 	if msg == "" {
 		msg = resp.Status
 	}
-	return fmt.Errorf("invite: broker returned %d: %s", resp.StatusCode, msg)
+	// Quoted: a link names its own broker, so the body is the link author's
+	// text, and %q keeps any terminal escapes in it inert.
+	return fmt.Errorf("invite: broker returned %d: %q", resp.StatusCode, msg)
 }

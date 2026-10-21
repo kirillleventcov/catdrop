@@ -25,6 +25,8 @@ func TestSafeNameRefusesTraversal(t *testing.T) {
 		"",
 		"with\x00nul",
 		"bell\x07name",
+		"\u202e..",
+		"/\u202e",
 	}
 	for _, in := range escapes {
 		got, err := SafeName(in)
@@ -52,6 +54,14 @@ func TestSafeNameRefusesTraversal(t *testing.T) {
 	}
 	if got, err := SafeName("réport final.pdf"); err != nil || got != "réport final.pdf" {
 		t.Errorf("an ordinary unicode name was mangled: %q, %v", got, err)
+	}
+	// A right-to-left override would make this display as "photoexe.jpg".
+	if got, err := SafeName("photo\u202egpj.exe"); err != nil || got != "photogpj.exe" {
+		t.Errorf(`SafeName("photo\u202egpj.exe") = %q, %v; want "photogpj.exe"`, got, err)
+	}
+	// Zero-width joiners are not bidi controls; emoji sequences survive.
+	if got, err := SafeName("\U0001f468\u200d\U0001f469\u200d\U0001f467.png"); err != nil || got != "\U0001f468\u200d\U0001f469\u200d\U0001f467.png" {
+		t.Errorf("an emoji ZWJ sequence was mangled: %q, %v", got, err)
 	}
 }
 
