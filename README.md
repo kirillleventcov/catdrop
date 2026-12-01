@@ -194,7 +194,18 @@ Interrupted downloads pick up where they left off. `catdrop` writes a `.part`
 file plus a small sidecar recording which chunks are verified, and on reconnect
 asks the sender only for what is missing. Every chunk the sidecar claims is
 re-hashed against the manifest before it is trusted, so the file on disk is
-always the authority; losing the sidecar costs a rehash, not correctness.
+always the authority; losing the sidecar, say to a `kill -9`, costs a rehash
+of the `.part` file, not the chunks already in it.
+
+Ctrl-C stops a download straight away, even one stuck on a stalled relay, and
+keeps what has arrived. A second Ctrl-C ends the process outright. To resume,
+run the same `catdrop get` command again.
+
+That works with a short link too, although opening it spends its one use at
+the broker. `catdrop` keeps the sealed invitation it fetched in your cache
+directory (`$XDG_CACHE_HOME/catdrop/invitations` on Linux), still encrypted
+under the key in the link, and reopens it from there. The copy is deleted when
+the transfer completes, and after a week regardless; `--ephemeral` keeps none.
 
 Resume works within one sender session, not across sender restarts: with
 ephemeral keys the token dies with the sender, so a `.part` file can outlive
@@ -504,7 +515,7 @@ catdrop key                       print this client's public key
 |------|---------|---------|
 | `--out` | `.` | Directory to write downloads into. |
 | `--identity` | `$XDG_CONFIG_HOME/catdrop/client.key` | This client's persistent identity. |
-| `--ephemeral` | `false` | Use a throwaway identity. Breaks resume. |
+| `--ephemeral` | `false` | Use a throwaway identity, and keep no copy of a fetched invitation. Breaks resume. |
 | `--yes` | `false` | Do not ask before downloading. |
 | `--relay-only` | `false` | Send everything through the relay and never tell the sender your IP addresses. The relay still sees them. |
 | `--via` | | Reach the relay and the broker through a SOCKS5 proxy, e.g. `socks5://127.0.0.1:9050` for Tor, so they see its address instead of yours. Requires `--relay-only`. |

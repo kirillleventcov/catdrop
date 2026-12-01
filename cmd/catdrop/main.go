@@ -27,10 +27,14 @@ import (
 // because early attempts are lost while the relay connection comes up.
 const dialTimeout = 60 * time.Second
 
+// invitationMaxAge is how long a fetched invitation is kept for reopening.
+// It only works while its sender runs, which is usually far less than this.
+const invitationMaxAge = 7 * 24 * time.Hour
+
 var (
 	flagOut       = flag.String("out", ".", "directory to write downloaded files into")
 	flagIdentity  = flag.String("identity", defaultIdentityPath(), "path to this client's persistent identity; created on first use")
-	flagEphemeral = flag.Bool("ephemeral", false, "use a throwaway identity instead of the persistent one; a reconnect will then be refused by a sender that has locked its allowlist")
+	flagEphemeral = flag.Bool("ephemeral", false, "use a throwaway identity instead of the persistent one, and keep no copy of a fetched invitation; a reconnect will then be refused by a sender that has locked its allowlist")
 	flagVerbose   = flag.Bool("verbose", false, "enable tailcat's own logging; this writes peer public keys and IP addresses")
 	flagYes       = flag.Bool("yes", false, "do not ask before downloading")
 	flagRelayOnly = flag.Bool("relay-only", false, "send everything through the relay and never tell the sender this machine's IP addresses; the relay still sees them")
@@ -110,7 +114,7 @@ func cmdGet(link string) error {
 	if err != nil {
 		return err
 	}
-	p, err := resolve(link, hc)
+	p, done, err := resolve(link, hc, invitationCache())
 	if err != nil {
 		return err
 	}
@@ -118,7 +122,7 @@ func cmdGet(link string) error {
 		logf("the sender describes this as: %s", session.Printable(p.Hint))
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := interruptible()
 	defer stop()
 
 	sc, closeAll, err := connect(ctx, p)
@@ -143,7 +147,7 @@ func cmdGet(link string) error {
 		fmt.Fprintf(os.Stderr, "  %s  (%s)\n", session.Printable(m.Files[i].Name), humanBytes(m.Files[i].Size))
 	}
 	fmt.Fprintln(os.Stderr)
-	if !*flagYes && !confirm("Download into "+*flagOut+"?") {
+	if !*flagYes && !confirm(ctx, "Download into "+*flagOut+"?") {
 		return errors.New("cancelled")
 	}
 
@@ -154,11 +158,16 @@ func cmdGet(link string) error {
 		path, err := sc.Download(ctx, m, i, *flagOut)
 		if err != nil {
 			pr.clear()
+			if errors.Is(err, context.Canceled) {
+				return errors.New("interrupted; what arrived is kept, and running the same command " +
+					"again resumes it while the sender is still running")
+			}
 			return err
 		}
 		pr.clear()
 		fmt.Fprintf(os.Stderr, "  saved %s\n", session.Printable(path))
 	}
+	done()
 	logf("done")
 	return nil
 }
@@ -168,12 +177,12 @@ func cmdPut(link, path string) error {
 	if err != nil {
 		return err
 	}
-	p, err := resolve(link, hc)
+	p, done, err := resolve(link, hc, invitationCache())
 	if err != nil {
 		return err
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := interruptible()
 	defer stop()
 
 	sc, closeAll, err := connect(ctx, p)
@@ -194,11 +203,44 @@ func cmdPut(link, path string) error {
 	sc.SetProgress(pr.report)
 	if err := sc.Upload(ctx, path); err != nil {
 		pr.clear()
+		if errors.Is(err, context.Canceled) {
+			return errors.New("interrupted; the receiver discards a partial upload")
+		}
 		return err
 	}
 	pr.clear()
+	done()
 	logf("uploaded %s", filepath.Base(path))
 	return nil
+}
+
+// interruptible returns a context that Ctrl-C or SIGTERM cancels, so a
+// transfer can stop cleanly and keep what it has.
+//
+// The first signal is all it catches. Once it has fired, the default
+// behaviour is restored, so a second Ctrl-C ends the process at once should
+// anything still be stuck.
+func interruptible() (context.Context, context.CancelFunc) {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	context.AfterFunc(ctx, func() { stop() })
+	return ctx, stop
+}
+
+// invitationCache returns where fetched invitations are kept for reopening,
+// or nil to keep none.
+func invitationCache() *invite.Cache {
+	if *flagEphemeral {
+		// A throwaway identity cannot reconnect to a sender that locked to
+		// it anyway, and the point of the flag is to leave nothing behind.
+		return nil
+	}
+	dir, err := os.UserCacheDir()
+	if err != nil {
+		return nil
+	}
+	c := &invite.Cache{Dir: filepath.Join(dir, "catdrop", "invitations")}
+	c.Prune(invitationMaxAge)
+	return c
 }
 
 // setupNetwork applies --relay-only, --via and --hops, which must happen
@@ -265,15 +307,34 @@ func setupNetwork() (*http.Client, error) {
 // resolve turns an invitation string into its payload, fetching and
 // decrypting it from the broker when the invitation is a link. hc, if
 // non-nil, is the HTTP client for the broker.
-func resolve(link string, hc *http.Client) (*invite.Payload, error) {
+//
+// A link's sealed invitation is kept in cache, if non-nil, and reopened from
+// there next time. Fetching consumes a use, and a single-use link has none
+// left after the first, so without the copy an interrupted transfer could
+// never be resumed with the link it came from. done drops the copy; call it
+// once the transfer has finished.
+func resolve(link string, hc *http.Client, cache *invite.Cache) (p *invite.Payload, done func(), err error) {
 	link = strings.TrimSpace(link)
 	if invite.IsDirect(link) {
-		return invite.DecodeDirect(link)
+		p, err := invite.DecodeDirect(link)
+		return p, func() {}, err
 	}
 	base, id, key, err := invite.ParseURL(link)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	done = func() { cache.Forget(base, id) }
+
+	if sealed, ok := cache.Load(base, id); ok {
+		if p, err := invite.Open(key, sealed); err == nil {
+			logf("reopening this invitation from the copy kept when it was first opened")
+			return p, done, nil
+		}
+		// A copy this link's key does not open belongs to no link the user
+		// has: drop it and ask the broker.
+		cache.Forget(base, id)
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
@@ -283,12 +344,29 @@ func resolve(link string, hc *http.Client) (*invite.Payload, error) {
 	// but does NOT stop us from reconnecting: the token is already in hand.
 	c, left, err := b.Get(ctx, id)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	p, err = invite.Open(key, c)
+	if err != nil {
+		return nil, nil, err
+	}
+	kept := false
+	if cache != nil {
+		if err := cache.Store(base, id, c); err != nil {
+			logf("could not keep a copy of this invitation (%v), so this link will not reopen it", err)
+		} else {
+			kept = true
+		}
 	}
 	if left <= 0 {
-		logf("this invitation has now been consumed and cannot be opened again")
+		if kept {
+			logf("this link is now used up at the broker; the same command still reopens it " +
+				"on this machine until the transfer completes")
+		} else {
+			logf("this invitation has now been consumed and cannot be opened again")
+		}
 	}
-	return invite.Open(key, c)
+	return p, done, nil
 }
 
 // connect brings up the tunnel and completes the session handshake.
@@ -404,12 +482,25 @@ func defaultIdentityPath() string {
 	return filepath.Join(dir, "catdrop", "client.key")
 }
 
-func confirm(prompt string) bool {
+// confirm asks a yes/no question, and answers no if ctx ends first: a read
+// from the terminal cannot be interrupted, so it would otherwise swallow
+// Ctrl-C until Enter was pressed.
+func confirm(ctx context.Context, prompt string) bool {
 	fmt.Fprintf(os.Stderr, "%s [y/N] ", prompt)
-	var answer string
-	fmt.Scanln(&answer)
-	answer = strings.ToLower(strings.TrimSpace(answer))
-	return answer == "y" || answer == "yes"
+	answers := make(chan string, 1)
+	go func() {
+		var answer string
+		fmt.Scanln(&answer)
+		answers <- answer
+	}()
+	select {
+	case answer := <-answers:
+		answer = strings.ToLower(strings.TrimSpace(answer))
+		return answer == "y" || answer == "yes"
+	case <-ctx.Done():
+		fmt.Fprintln(os.Stderr)
+		return false
+	}
 }
 
 func humanBytes(n uint64) string {
