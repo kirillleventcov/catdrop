@@ -95,13 +95,42 @@ func OpenPart(dir string, f *wire.File) (*Part, error) {
 	}
 	p.f = fh
 
-	if err := p.loadState(); err != nil {
-		// A damaged or stale sidecar is recoverable: drop it and start from
-		// an empty have-set, which costs re-transfer but never corruption.
+	switch err := p.loadState(); {
+	case err == nil:
+	case errors.Is(err, errOtherFile):
+		// The .part file belongs to another transfer that shares this name.
+		// Its bytes are not this file's, so start from nothing and let new
+		// chunks overwrite them; Finish truncates whatever is left over.
 		p.have = make([]bool, f.NumChunks())
 		os.Remove(p.statPath)
+	default:
+		// No sidecar, or one that cannot be read: a download killed before
+		// it wrote one, or a sidecar damaged since. The .part file is the
+		// authority, so rehash it rather than fetch again what is already
+		// there. A fresh download has an empty .part file and skips this.
+		p.have = make([]bool, f.NumChunks())
+		os.Remove(p.statPath)
+		if err := p.rehash(); err != nil {
+			fh.Close()
+			return nil, err
+		}
 	}
 	return p, nil
+}
+
+// errOtherFile reports an intact sidecar that describes a different file.
+var errOtherFile = errors.New("dropfs: sidecar describes a different file")
+
+// rehash rebuilds the have-set from the .part file alone.
+func (p *Part) rehash() error {
+	fi, err := p.f.Stat()
+	if err != nil {
+		return fmt.Errorf("dropfs: %w", err)
+	}
+	if fi.Size() == 0 {
+		return nil
+	}
+	return p.VerifyAll()
 }
 
 // loadState reads the sidecar and re-verifies every chunk it claims.
@@ -114,8 +143,11 @@ func (p *Part) loadState() error {
 	if err := json.Unmarshal(b, &st); err != nil {
 		return err
 	}
-	if st.V != stateVersion || st.Digest != p.digest {
-		return errors.New("dropfs: sidecar describes a different file")
+	if st.V != stateVersion {
+		return fmt.Errorf("dropfs: sidecar version %d, want %d", st.V, stateVersion)
+	}
+	if st.Digest != p.digest {
+		return errOtherFile
 	}
 	for _, i := range st.Have {
 		if i < 0 || i >= len(p.have) {
@@ -151,7 +183,8 @@ func (p *Part) verifyChunk(i int) (bool, error) {
 }
 
 // VerifyAll re-hashes the whole .part file against the manifest, ignoring the
-// sidecar. It is how a download recovers when the sidecar is gone.
+// sidecar, and writes a fresh sidecar. OpenPart calls it when the sidecar is
+// gone or unreadable.
 func (p *Part) VerifyAll() error {
 	for i := range p.have {
 		ok, err := p.verifyChunk(i)

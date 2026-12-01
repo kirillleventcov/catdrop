@@ -244,6 +244,83 @@ func TestPartDetectsDiskCorruptionOnResume(t *testing.T) {
 	}
 }
 
+// TestPartRehashesWithoutUsableSidecar: a download killed before it wrote its
+// sidecar, or whose sidecar was damaged since, still has verified chunks in
+// its .part file. The file is the authority, so they must be found by
+// rehashing it rather than downloaded again.
+func TestPartRehashesWithoutUsableSidecar(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		sidecar func(path string) // what happens to the sidecar after the crash
+	}{
+		{"missing", func(path string) { os.Remove(path) }},
+		{"unparseable", func(path string) { os.WriteFile(path, []byte("{not json"), 0o600) }},
+		{"future version", func(path string) { os.WriteFile(path, []byte(`{"v":99,"have":[0]}`), 0o600) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, data := newPart(t, wire.ChunkSize*3+7)
+			dir := t.TempDir()
+
+			p, err := OpenPart(dir, f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, i := range []int{0, 2} {
+				off, n := f.ChunkRange(i)
+				if err := p.WriteChunk(i, data[off:off+n]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			p.Close()
+			tc.sidecar(filepath.Join(dir, "f.bin"+StateSuffix))
+
+			p2, err := OpenPart(dir, f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer p2.Close()
+			missing := p2.Missing()
+			if len(missing) != 2 || missing[0] != 1 || missing[1] != 3 {
+				t.Fatalf("after losing the sidecar, missing = %v, want [1 3]", missing)
+			}
+		})
+	}
+}
+
+// TestPartRehashDoesNotTrustCorruptChunks: rehashing finds only chunks whose
+// bytes match the manifest, so a damaged one is fetched again.
+func TestPartRehashDoesNotTrustCorruptChunks(t *testing.T) {
+	f, data := newPart(t, wire.ChunkSize*2)
+	dir := t.TempDir()
+	p, err := OpenPart(dir, f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		off, n := f.ChunkRange(i)
+		if err := p.WriteChunk(i, data[off:off+n]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p.Close()
+	os.Remove(filepath.Join(dir, "f.bin"+StateSuffix))
+	fh, err := os.OpenFile(filepath.Join(dir, "f.bin"+PartSuffix), os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fh.WriteAt([]byte{0xDE, 0xAD}, wire.ChunkSize+100)
+	fh.Close()
+
+	p2, err := OpenPart(dir, f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p2.Close()
+	if !p2.Have(0) || p2.Have(1) {
+		t.Errorf("after rehash, have chunk 0 = %v and chunk 1 = %v, want true and false", p2.Have(0), p2.Have(1))
+	}
+}
+
 // TestPartRejectsDifferentFileWithSameName guards against interleaving two
 // different transfers that happen to share a filename.
 func TestPartRejectsDifferentFileWithSameName(t *testing.T) {
