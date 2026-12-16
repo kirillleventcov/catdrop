@@ -1,0 +1,47 @@
+# catnode with Docker Compose. See README.md in this directory first.
+#
+#   cd deploy/node
+#   CATNODE_HOSTNAME=node.example.org CATNODE_ACME_EMAIL=you@example.org \
+#   CATNODE_OPERATOR="Your Name" docker compose up -d --build
+#
+# (or put those three in a .env file beside this one). Then
+# 'docker compose logs catnode' shows the registry entry line.
+
+services:
+  catnode:
+    build:
+      context: ../..
+      dockerfile: deploy/node/Dockerfile
+    image: catnode:local
+    restart: unless-stopped
+    command:
+      - --hostname=${CATNODE_HOSTNAME:?set CATNODE_HOSTNAME to the name that resolves to this machine}
+      - --acme-email=${CATNODE_ACME_EMAIL:?set CATNODE_ACME_EMAIL, the contact address for Let's Encrypt}
+      - --operator=${CATNODE_OPERATOR:-}
+      - --country=${CATNODE_COUNTRY:-}
+      # To serve the browser app too, build it (cd web && bun run build),
+      # uncomment the volume below, and add:
+      # - --web-dir=/web
+    ports:
+      - "443:443/tcp"   # relay (DERP + WebSockets), broker, web app
+      - "80:80/tcp"     # ACME HTTP challenge, captive-portal check, redirects
+      - "3478:3478/udp" # STUN
+      - "8443:8443/tcp" # hop
+    volumes:
+      - catnode-data:/data
+      # - ../../web/public:/web:ro
+    # The image runs as an unprivileged user; this lets it bind 443 and 80
+    # inside its own network namespace. Docker sets it by default too; it
+    # is spelled out so the image does not depend on that default.
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: "0"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    # Every relay client holds a connection open.
+    ulimits:
+      nofile: 65536
+
+volumes:
+  catnode-data:

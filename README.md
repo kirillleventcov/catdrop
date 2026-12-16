@@ -1,40 +1,32 @@
-<p align="center"><em>"OnionShare speed, on tailcat's data plane, with a relay you own."</em></p>
-
 # catdrop
 
-catdrop sends a file to one specific person. The file is encrypted end to
-end with WireGuard®, it never touches cloud storage, and nobody in the middle
-ever holds a copy. One side offers a file and gets an invitation; the other
-side opens the invitation, on the command line or in a browser, and the file
-flows straight between the two of you.
-
-It has the operational shape of [OnionShare](https://onionshare.org/) but runs
-on [tailcat](https://github.com/tailscale/tailcat)'s data plane instead of
-Tor, so it is fast enough to actually send a large file with. tailcat gives
-you point-to-point WireGuard tunnels with NAT hole punching and a DERP relay as
-the fallback path; catdrop adds one-shot invitations, a file protocol with
-resume, a lock that binds each invitation to a single recipient, and a browser
-client so the person you are sending to needs nothing installed.
-
-You don't need a Tailscale account, and you don't need root: it's a userspace
-program that doesn't touch your routing tables or DNS. You do need a DERP relay
-of your own ([see below](#bring-your-own-derp-relay)). That part is not
-optional, and the reasons are worth reading.
+catdrop sends files from your computer straight to another person's,
+encrypted end to end over a WireGuard® tunnel, with no copy stored anywhere in
+between. You run `catdrop send`, hand over the link it prints, and the other
+person opens it with `catdrop get` or in a browser.
 
 ```sh
-$ catdropd --relay=derp.example.com report.pdf
-catdropd: offering 1 file(s), 4.2 MiB total
-catdropd: relaying through derp.example.com
-catdrop1_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
-catdropd: hand that invitation to exactly one recipient: 'catdrop get <invitation>'
+$ catdrop send report.pdf
+catdrop: offering 1 file, 4.2 MiB in all
+catdrop: meeting the other side at node.example.org (public node node-example-org)
+https://node.example.org/i/gL13Zuj-JucFAO9CCrgb7w#jHMXzbLtsVF5XPikM3JwO9OJvPKEf3iRgq2F5hvayeI
+catdrop: give that to exactly one person. They run: catdrop get '<link>', or open it in a browser
+catdrop: it works until 18:36, or until this command stops
+catdrop: this invitation now belongs to the first person to open it; anyone else who tries it is turned away
+catdrop: recipient 84ae18 connected
+catdrop: recipient 84ae18 has everything
+catdrop: done
 ```
 
+On the other machine:
+
 ```sh
-$ catdrop get 'catdrop1_XXXXXXXX...'
-catdrop: the sender describes this as: 1 file(s), 4.2 MiB
+$ catdrop get 'https://node.example.org/i/gL13Zuj-JucFAO9CCrgb7w#jHMXzbLtsVF5XPikM3JwO9OJvPKEf3iRgq2F5hvayeI'
+catdrop: this link is now used up at the broker; opening it again on this machine still works until the transfer completes
+catdrop: the sender describes this as: 1 file, 4.2 MiB
 catdrop: connecting...
 
-Offered: 1 file(s), 4.2 MiB total
+Offered: 1 file, 4.2 MiB in all
   report.pdf  (4.2 MiB)
 
 Download into .? [y/N] y
@@ -42,649 +34,904 @@ Download into .? [y/N] y
 catdrop: done
 ```
 
+The two machines find each other through a *relay*, a server that passes
+encrypted traffic between them without being able to read it. When the two
+can reach each other directly, the file then goes directly; when they cannot,
+it keeps going through the relay. Either way the relay only ever sees
+ciphertext. catdrop is built on [tailcat](https://github.com/tailscale/tailcat),
+which provides the tunnels; you need no Tailscale account and no root.
+
+**The state of the network.** catdrop is designed to run on public *nodes*
+(relays that volunteers run for others) listed in signed *registries*. The
+software for that exists and is in this repository. The network itself does
+not exist yet: there is no official registry and no public node. Until someone
+runs them, you use catdrop with a relay of your own, or try it on one machine.
+[First use](#first-use) shows all three.
+
 ## Install
 
-There are no prebuilt binaries yet. Build from source with Go 1.26.10 or later;
-tailcat is fetched from the module proxy at the commit `go.mod` pins, and
-nothing else is needed:
+There are no prebuilt binaries yet. You need Go 1.26.10 or later; nothing
+else, and no C compiler.
 
 ```sh
-$ go install github.com/kirillleventcov/catdrop/cmd/catdropd@latest
 $ go install github.com/kirillleventcov/catdrop/cmd/catdrop@latest
 ```
 
-Or from a checkout:
+Or from a checkout, which also builds `catnode` (the server, see
+[Running a node](#running-a-node)) and `cathop` (a stand-alone hop):
 
 ```sh
 $ git clone https://github.com/kirillleventcov/catdrop
 $ cd catdrop
-$ go build ./cmd/catdropd && go build ./cmd/catdrop
+$ make build
 ```
 
-Two binaries come out. `catdropd` is the sender: it offers files (or accepts
-them) and prints an invitation. `catdrop` is the recipient's command-line
-client. A recipient can also skip the install entirely and open the invitation
-in a browser, if you host the [web app](#short-links-and-the-browser).
+The programs land in `bin/`. `make install` puts the same three programs in
+`$GOBIN`. `make dist` builds release archives for macOS, Linux and Windows on
+amd64 and arm64 into `dist/`, with a `SHA256SUMS` file.
 
-## Usage
-
-### Send a file
+A build can carry a default registry, used when the person running it has
+added none, so that a distribution which runs a network can ship a `catdrop`
+that works with nothing configured:
 
 ```sh
-$ catdropd --relay=derp.example.com report.pdf
-catdropd: offering 1 file(s), 4.2 MiB total
-catdropd: relaying through derp.example.com
-catdrop1_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
-catdropd: hand that invitation to exactly one recipient: 'catdrop get <invitation>'
-(hangs, waiting...)
+$ make build REGISTRY='https://nodes.example.org/nodes.json#regkey:...'
 ```
 
-The `catdrop1_...` line is the invitation. It carries everything a recipient
-needs: the tunnel address, the session secret, and a short hint about what is
-on offer. Hand it to exactly one person over a channel you trust.
+When someone using such a build adds a registry of their own, the built-in
+one is saved in their settings beside it, where `catdrop nodes remove` can
+take it away.
 
-Several files are fine (`catdropd --relay=... a.pdf b.zip c.mov`). The sender
-keeps running until the transfer completes and `--once` is set, until
-`--expire` fires (30 minutes by default), or until you press Ctrl-C. Whichever
-comes first, the invitation dies with the process.
+## First use
 
-### Receive it
+With nothing configured, `catdrop send` stops and tells you what it needs:
 
 ```sh
-$ catdrop get 'catdrop1_XXXXXXXX...'
-catdrop: the sender describes this as: 1 file(s), 4.2 MiB
-catdrop: created a new client identity at /home/you/.config/catdrop/client.key
-catdrop: connecting...
-
-Offered: 1 file(s), 4.2 MiB total
-  report.pdf  (4.2 MiB)
-
-Download into .? [y/N] y
-  saved report.pdf
-catdrop: done
+$ catdrop send report.pdf
+catdrop: there is no relay to use. Add a registry of public nodes with 'catdrop nodes add <url>', or name a relay of your own with 'catdrop config set relay <hostname>'
 ```
 
-`--out=<dir>` chooses where files land, and `--yes` skips the prompt. The
-client identity it created on first run is what lets it resume a download
-after a dropped connection; more on that [below](#keys-and-identities).
+You have three ways forward.
 
-### Receive files instead
-
-Run the sender in receive mode to get a drop box: whoever holds the invitation
-can put files in, and nothing else.
+**Add a registry.** If someone you trust runs a registry, they give you its
+address, which ends in the key that signs it. catdrop fetches and checks the
+list before saving it:
 
 ```sh
-$ catdropd --relay=derp.example.com --receive=./incoming
-catdropd: relaying through derp.example.com
-catdrop1_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
+$ catdrop nodes add 'https://nodes.example.org/nodes.json#regkey:sp9cNX0428TDaU5NiHWyTURJFkw4LijTZYQ-gpS0dmw'
+catdrop: added https://nodes.example.org/nodes.json, which lists 3 nodes
 ```
 
-And the other side:
+From then on `catdrop send` picks a nearby node by itself. Only the sender
+needs this; a recipient learns the relay from the invitation.
+
+**Use a relay of your own.** Run [`catnode`](#running-a-node) on a small
+server with a DNS name, then tell catdrop about it once:
 
 ```sh
-$ catdrop put 'catdrop1_XXXXXXXX...' holiday-photos.zip
-catdrop: connecting...
-catdrop: uploaded holiday-photos.zip
+$ catdrop config set relay node.example.org
+$ catdrop config set broker https://node.example.org
 ```
 
-In the browser the same invitation shows a file picker instead of a download
-button.
+The second line gives you short links; without it you get a long
+`catdrop1_...` invitation instead. A plain `derper` relay works too
+([deploy/derper](deploy/derper/README.md)), without short links.
 
-### Lock it to one person
+**Try it on one machine.** No server, hostname or certificate needed:
 
-By default the first client to present the session secret is pinned, and
-every later WireGuard handshake from anyone else is dropped without a reply:
-not a rejection, not a RST, silence. Anyone who gets a forwarded copy of the
-invitation after that can't even confirm a server is there.
+```sh
+$ make dev-node
+```
 
-If you already know who you are sending to, you can close the window before
-first contact as well. The recipient prints their public key once:
+That runs `catnode --dev`: a relay, a hop and a broker on 127.0.0.1 with a
+self-signed certificate. It prints the settings to save, with paths for your
+machine:
+
+```
+  Or save the three settings once, and leave the flags off from then on:
+    catdrop config set relay-region /home/you/.local/state/catnode/dev/region.json
+    catdrop config set broker https://127.0.0.1:3340
+    catdrop config set ca /home/you/.local/state/catnode/dev/dev-cert.pem
+```
+
+Run those, then `catdrop send` in a second terminal and `catdrop get` in a
+third. The recipient needs only the `ca` setting (or `--ca=<file>` on the
+command line), because the certificate is self-signed. To open a link in a
+browser, visit `https://127.0.0.1:3340` once and accept the certificate, and
+start the node with `--web-dir=web/public` after building the app
+(`make web`).
+
+## Sending
+
+```sh
+$ catdrop send report.pdf
+```
+
+By default an invitation is for one person. The first person to open it is
+the only one it will ever serve; anyone else who tries it, even with a copy of
+the link, gets no answer. `catdrop send` keeps running until that person's
+catdrop reports that it has everything, verified, then exits, and the
+invitation stops working the moment it does. It also stops after 30 minutes
+(`--expire`) or when you press Ctrl-C. If it expires before everyone it was
+for has finished, it says so and exits with status 1.
+
+The line on standard output is the *invitation*: a short link, or with no
+broker a long `catdrop1_...` string. It is the only thing the other person
+needs. Treat it like a password until it has been used; whoever holds it
+first gets the file.
+
+**Several people.** `--to=3` serves the first three people to open it, and
+exits once all three have finished:
+
+```sh
+$ catdrop send --to=3 photos
+catdrop: offering 2 files, 2.0 MiB in all
+catdrop: meeting the other side at node.example.org (public node node-example-org)
+https://node.example.org/i/_UFZt5NMcBW4ZrD68B48KQ#qsRThDuaED96_6ngAffLWn7p0j0XivJRYiSYwJ7xK9w
+catdrop: give that to up to 3 people. They run: catdrop get '<link>', or open it in a browser
+catdrop: it works until 18:36, or until this command stops
+```
+
+**Anyone.** `--anyone` serves whoever holds the invitation, with no limit,
+until `--expire` or Ctrl-C. It is then as public as wherever you post it. The
+invitation is not stored at the broker; the whole of it travels in the part of
+the link after `#`:
+
+```sh
+$ catdrop send --anyone --expire=6h talk.mp4
+catdrop: offering 1 file, 4.2 MiB in all
+catdrop: meeting the other side at node.example.org (public node node-example-org)
+https://node.example.org/#catdrop1_eyJ2IjoxLCJ0b2tlbiI6InRjb21Gd1dDRHpLVTc3YW5fVlVBNGRKT1pGa...
+catdrop: give that to whoever you like: anyone who has it can use it. They run: catdrop get '<link>', or open it in a browser
+catdrop: it works until 00:06, or until this command stops
+```
+
+**Folders.** Name a folder and it is sent whole, keeping its structure.
+Symbolic links and anything else that is not a regular file are left out,
+and catdrop says so. `--pick` chooses files in the system's file dialog
+instead, and `--copy` also puts the invitation on the clipboard.
+
+**Named recipients.** If you know who you are sending to, the recipient runs
+`catdrop key` once and gives you the result:
 
 ```sh
 $ catdrop key
-nodekey:cfb6bfa77a0654d7450947fd6acef17d2cd848da1d30b2540b13dac272ddfd16
-catdrop: give this to a sender so they can run: catdropd --allow=<key> ...
+nodekey:22cd488db2ece6b1c27a331fc9f31b25608f698ce27feb9d532401e42af6ac1d
+catdrop: give this to a sender so they can run: catdrop send --allow=<key> ...
 ```
 
-and the sender allows only that key from the very first handshake:
+With `--allow=<key>,...` the invitation admits only those keys, from the very
+first packet; to anyone else the sender does not seem to exist. Its short link
+can be opened as many times as the broker allows, so a stranger who gets hold
+of it cannot use it up before the real recipient does.
+
+**Receiving files instead.** `catdrop inbox` turns it round: it prints an
+invitation that lets the holder put files into a folder of yours, and nothing
+else. Like `send`, it is for one person unless you pass `--to=N` or
+`--anyone`, and it stays open until that many people have finished uploading
+(with `--anyone`, until `--expire` or Ctrl-C):
 
 ```sh
-$ catdropd --relay=derp.example.com --allow=nodekey:cfb6bf...ddfd16 report.pdf
+$ catdrop inbox --to=2 ~/incoming
+https://node.example.org/i/fBVY0KY6cB4IyHP6trWf4g#oGH6YmocPCPM4znX8JmWSQ3c3MhavgzpjEvN3p7cmsE
+catdrop: meeting the other side at node.example.org (public node node-example-org)
+catdrop: give that to up to 2 people. They run: catdrop put '<link>' <files>, or open it in a browser
+catdrop: it works until 18:37, or until this command stops
 ```
 
-`--no-lock` turns the first-contact pin off, for when you really do want to
-serve several people from one invitation.
-
-A key printed in advance is the same in every session, so with `--allow` a
-relay can tell that sessions share a recipient even when `--via` or `--hops`
-hides where they come from (see [Keys and identities](#keys-and-identities)).
-
-### Short links and the browser
-
-A direct invitation is long and has no expiry. If you host the two Cloudflare
-Workers in this repo (an invitation broker and the web app, [deploy notes
-below](#hosting-the-web-app)), `catdropd` can post a *sealed* invitation to
-the broker and print a short link instead:
+Each visitor uploads files or folders with `catdrop put`, or picks them in the
+browser:
 
 ```sh
-$ catdropd --relay=derp.example.com --broker=https://catdrop.example report.pdf
-catdropd: offering 1 file(s), 4.2 MiB total
-catdropd: relaying through derp.example.com
-https://catdrop.example/i/xK3nQ2vB7pLm#8fJqR4tWzY1cN6hK
-catdropd: the broker stores only ciphertext; the key after '#' never reaches it
+$ catdrop put 'https://node.example.org/i/fBVY0KY6cB4IyHP6trWf4g#oGH6YmocPCPM4znX8JmWSQ3c3MhavgzpjEvN3p7cmsE' photos report.pdf
+catdrop: connecting...
+  uploaded photos/2026/dog.jpg
+  uploaded photos/beach.jpg
+  uploaded report.pdf
+catdrop: done
 ```
 
-The recipient opens that in a browser, or runs `catdrop get` with it. The
-broker never sees the key after `#` (browsers don't send URL fragments to
-servers), so it holds a blob it cannot open, and the link is single-use
-(`--max-uses`) and expires (`--ttl`, one hour by default). A direct invitation
-works in the browser too, as `https://catdrop.example/#catdrop1_...`.
+and the inbox reports each file as it arrives:
 
-> [!WARNING]
-> **A used link is not a revoked link.** Opening an invitation deletes it from
-> the broker, so nobody else can open it. It does *not* take away access from
-> whoever already opened it; they hold a working token from that moment on.
-> The transfer stops working when `catdropd` exits, and nothing else ends it.
-> That is why `--expire` always applies and why ephemeral keys are the default:
-> process exit is the only real revocation there is.
+```
+catdrop: 84ae18 connected
+catdrop: received /home/you/incoming/photos/2026/dog.jpg (878.9 KiB)
+catdrop: received /home/you/incoming/photos/beach.jpg (1.1 MiB)
+catdrop: received /home/you/incoming/report.pdf (4.2 MiB)
+catdrop: 84ae18 has finished uploading
+catdrop: this invitation now belongs to the first 2 people to open it; anyone else who tries it is turned away
+catdrop: fce1a0 connected
+catdrop: received /home/you/incoming/report (2).pdf (4.2 MiB)
+catdrop: fce1a0 has finished uploading
+catdrop: done
+```
 
-### Resume
+A file whose name is already taken is saved under a new one, as `report
+(2).pdf` was here. A file whose upload was cut short is discarded, and a
+visitor who disconnects before saying it has finished does not count as
+finished. A folder named on the `put` command line may be a symbolic link to
+one; links inside it are left out.
 
-Interrupted downloads pick up where they left off. `catdrop` writes a `.part`
-file plus a small sidecar recording which chunks are verified, and on reconnect
-asks the sender only for what is missing. Every chunk the sidecar claims is
-re-hashed against the manifest before it is trusted, so the file on disk is
-always the authority; losing the sidecar, say to a `kill -9`, costs a rehash
-of the `.part` file, not the chunks already in it.
+**Other choices.** `--keep` serves on after everyone has finished, until
+`--expire`. `--hint` sets the short description the recipient sees before
+connecting (by default, the file count and size). `--node=<name>` picks a
+particular public node instead of a nearby one; `catdrop nodes` lists their
+names.
 
-Ctrl-C stops a download straight away, even one stuck on a stalled relay, and
-keeps what has arrived. A second Ctrl-C ends the process outright. To resume,
-run the same `catdrop get` command again.
-
-That works with a short link too, although opening it spends its one use at
-the broker. `catdrop` keeps the sealed invitation it fetched in your cache
-directory (`$XDG_CACHE_HOME/catdrop/invitations` on Linux), still encrypted
-under the key in the link, and reopens it from there. The copy is deleted when
-the transfer completes, and after a week regardless; `--ephemeral` keeps none.
-
-Resume works within one sender session, not across sender restarts: with
-ephemeral keys the token dies with the sender, so a `.part` file can outlive
-the invitation that would let you finish it.
-
-The browser resumes within the open tab. On a dropped connection it offers to
-reconnect and fetches just the missing chunks, but it has no `.part` file to
-come back to after a reload.
-
-### Try it on one machine
-
-No VPS, hostname or certificate needed. `scripts/local-relay.sh` builds the
-pinned `derper`, mints a self-signed certificate, starts a relay on
-`127.0.0.1:3340`, and writes a region file that pins the certificate by hash.
-
-Terminal 1, the relay:
+## Receiving
 
 ```sh
-$ scripts/local-relay.sh
+$ catdrop get '<link or catdrop1_... invitation>' [folder]
 ```
 
-Terminal 2, the sender:
+Quote the invitation: a link contains characters your shell would otherwise
+interpret, and the part after `#` is the key. catdrop shows what is on offer
+and asks before downloading; `--yes` skips the question. The folder defaults
+to the `download-dir` setting, or the current directory. `catdrop receive` and
+`catdrop open` are the same command.
+
+The first time, catdrop creates a client identity (a key pair) in its
+settings folder. It is what lets you resume: a sender that has admitted you
+recognises the same key when you reconnect.
+
+**Resuming.** Ctrl-C stops a download straight away and keeps what has
+arrived; a second Ctrl-C ends the process outright. Run the same command
+again to continue:
 
 ```sh
-$ go build ./cmd/catdropd && go build ./cmd/catdrop
-$ ./catdropd --relay-region=@.local-relay/region.json --once ./some-file
+$ catdrop get --yes '<link>'
+catdrop: reopening this invitation from the copy kept when it was first opened
+catdrop: the sender describes this as: 1 file, 381.5 MiB
+catdrop: connecting...
+
+Offered: 1 file, 381.5 MiB in all
+  big.bin  (381.5 MiB)
+
+catdrop: resuming "big.bin": 360.0 MiB of 381.5 MiB already on disk
+  saved big.bin
+catdrop: done
 ```
 
-Terminal 3, the recipient:
+While a file is incomplete it is kept as `big.bin.part`, beside a small
+`big.bin.catdropstate` file recording which chunks are verified. On resume
+every chunk the state file claims is hashed again before it is trusted, so
+the data on disk is always the authority. A link can be opened only so many
+times at the broker, so catdrop keeps the sealed copy it fetched in your cache
+folder, still encrypted under the key in the link, and reopens it from there.
+The copy is deleted when the transfer completes, and after a week regardless.
+`--ephemeral` keeps no copy and uses a throwaway identity, so it cannot
+resume.
+
+An invitation dies with the `catdrop send` that printed it. If the sender
+has stopped, ask them to send the same files again and open the new
+invitation into the same folder: catdrop finds the `.part` file and fetches
+only what is missing.
+
+catdrop will not write a download through a symbolic link sitting where its
+`.part` file would go.
+
+**In a browser.** If the node that made the link also serves the browser app,
+the recipient opens the link and downloads with nothing installed. A node
+that does not serve it answers the link with a short page explaining how to
+open it with `catdrop get`. A browser
+has no `.part` file to come back to: on a dropped connection the page offers
+to reconnect and continue, but a reload starts the transfer again. See
+[Known limits](#known-limits) for what a browser cannot do.
+
+## The app
 
 ```sh
-$ ./catdrop --out=/tmp/received get '<the catdrop1_... line catdropd printed>'
-$ cmp ./some-file /tmp/received/some-file
+$ catdrop ui
+catdrop: opened in your browser. If it did not appear, open:
+http://127.0.0.1:60317/#k=...
+Ctrl-C quits
 ```
 
-Worth trying from there: kill `catdrop` mid-transfer and run it again to see
-resume; run a second `catdrop` with `--ephemeral` after the first has
-connected to see it time out silently; run `catdropd --receive=./incoming` and
-`catdrop put`; and pass `--verbose` on either side to watch the relay and any
-direct path being negotiated.
+`catdrop ui` is the same program with a window: it opens a page in your
+browser, served from your own machine, with three tabs.
 
-## Bring your own DERP relay
+- **Send.** Add files and folders with the system's file dialog, say who the
+  invitation is for (one person, a number of people, or anyone who has it) and
+  how long it lasts, and create it. The invitation appears as a ticket: the
+  link or code to copy, one slot for each person it admits that fills as they
+  connect and finish, and the time it has left. "Stop sharing" ends it at
+  once.
+- **Receive.** Paste an invitation. You see what is offered, and the sender's
+  own description of it, before anything is downloaded, and choose where to
+  save it. A download you stop keeps what arrived; "Try again" resumes it. If
+  the invitation turns out to be someone's inbox, the same screen asks which
+  files to put in it.
+- **Inbox.** Choose a folder, hand out the invitation, and watch files
+  arrive.
 
-Every catdrop session bootstraps through a DERP relay, and browser recipients
-never leave it, because a browser cannot hole punch. tailcat's public relays
-are logged, rate limited, and revocable, so catdrop refuses to use them: it
-insists on a relay hostname of yours.
+Settings holds what `catdrop config` holds: the lists of public nodes you
+trust, a relay of your own, the download folder, and whether transfers are
+private unless you say otherwise. With nothing configured, the first screen
+says what is missing and takes you there.
 
-Running one takes a VPS with a hostname. `derper` gets its own TLS certificate
-from Let's Encrypt:
+The page is the only thing the app serves, and only to you. It listens on
+`127.0.0.1` on a port chosen at start, and every request must carry a secret
+made for that run, which is in the address the browser is opened with. A web
+page you visit cannot reach it, and neither can another machine. Each transfer
+is a separate `catdrop` process, started by the app, so an invitation stops
+working the moment you stop it or quit.
+
+The app quits on Ctrl-C, or by itself two minutes after its page is closed if
+nothing is being sent or received (`--idle-exit` changes that; `0` never
+does). `--no-open` prints the address instead of opening a browser, and
+`--no-dialogs` asks for typed paths instead of showing file dialogs, for a
+machine without a desktop. Nothing else needs building: the page is inside the
+`catdrop` binary.
+
+## Private transfers
 
 ```sh
-$ sudo deploy/derper/setup.sh derp.example.com you@example.com
+$ catdrop send --private report.pdf
+$ catdrop get --private '<link>'
 ```
 
-That installs the pinned `derper`, a systemd unit, and the firewall rules; see
-[deploy/derper/README.md](deploy/derper/README.md) for what it does and how
-to check it is working. Then every invitation embeds the hostname, so
-recipients need no flags and never contact Tailscale for anything.
+By default catdrop is fast. Each side tells the other its network addresses
+so they can try a direct connection, and each connects to the relay from its
+own address. `--private` changes both, at the cost of speed:
 
-For several relays in one region (a `derper` mesh), or the local test relay,
-pass the region as JSON with `--relay-region=@file` instead of `--relay`.
+1. **Everything goes through the relay**, and the other side is never told
+   this machine's addresses.
+2. **The relay is reached through two hops.** A *hop* is a forwarder on a
+   public node. catdrop opens an encrypted connection to the first hop, asks
+   it to extend to the second, and asks that one to extend to the relay. The
+   two hops are chosen from your registries at random, run by two different
+   operators, neither of them the relay's operator. So the relay and the
+   broker see the second hop's address, the first hop sees yours but not
+   which relay you use, and no single operator sees both.
 
-## Run a hop
+Each side applies `--private` for itself; the sender's choice does not cover
+the recipient, and the other way round. To make it the default, run
+`catdrop config set private true`; `--private=false` overrides it once.
 
-`--hops` reaches the relay through a chain of `cathop` forwarders instead of
-directly, so that no one machine sees both your address and the relay you
-use:
+A private transfer tells you what it is doing:
+
+```
+catdrop: relay-only through hop-a.example.net:8443, hop-b.example.com:8443: the recipient is not told this machine's addresses, the relay and the broker see the last hop's, and only the first hop sees this machine's
+catdrop: meeting the other side at node.example.org (public node node-example-org)
+```
+
+**What it costs.** Every byte crosses two hops and the relay, so transfers are
+slower, and you depend on three volunteers' machines instead of one. A
+private sender does not measure which node is nearest, since measuring means
+connecting to each one from your own address; it picks one at random.
+
+**When the registries cannot supply a chain** (too few nodes run hops, or too
+few different operators), catdrop does not fail. It carries on with the first
+half alone and says so, on both sides:
+
+```
+catdrop: WARNING: the registries do not list two hops run by different people, neither of them the relay's operator, so the relay will see this machine's IP address. The other side still will not.
+catdrop: relay-only: the recipient is not told this machine's addresses; the relay still sees its IP
+```
+
+The same happens when your relay is not one of the listed nodes, because
+listed hops only forward to listed nodes, and when there is no registry at
+all. A recipient whose registries offer no chain to the broker serving its
+link is warned before the link is fetched, since that broker will then see
+its address.
+
+**What it does not hide.** It is not Tor and is much weaker than Tor:
+
+- The first hop sees your IP address. The relay and the broker see the last
+  hop's.
+- Anyone who can watch both ends (the two first hops, or the networks around
+  you and the other person) can match the two sides by timing and size. There
+  is no padding and no cover traffic.
+- "Different operators" means different names in the registry. The registry's
+  maintainer vouches for them; nothing proves two operators are different
+  people, or that a node does not log. A maintainer who lists colluding nodes
+  under different names defeats the second half entirely.
+- The registry itself is fetched directly from your address, so whoever serves
+  it learns that this address uses catdrop.
+- A browser recipient cannot use hops, and its relay connection always comes
+  from its own address.
+
+**Doing it by hand.** `--relay-only` is the first half alone. `--hops=a,b`
+names the hop chain yourself instead of taking one from the registries, and
+`--via=socks5://127.0.0.1:9050` reaches the relay and the broker (or the first
+hop) through a SOCKS5 proxy such as Tor. Both imply `--relay-only`. A single
+hop gets a warning, since it sees both ends.
+
+## The network: nodes and registries
+
+A *node* is one server, run by one operator, with a relay, usually a hop and a
+broker, and optionally the browser app. A *broker* holds short links: it
+stores each invitation sealed under a key that stays in the link's `#` part,
+so it holds data it cannot open, in memory, until the link is used or
+expires.
+
+A *registry* is a list of nodes (name, operator, country, relay, hop, broker)
+in one JSON file, signed with an ed25519 key, and served from any HTTPS
+address. You trust it by its key, not by where the file comes from: the
+address you add ends in `#regkey:...`, and catdrop refuses a list that key did
+not sign.
 
 ```sh
-$ catdropd --relay=derp.example.com --relay-only --hops=hop1.example,hop2.example report.pdf
+$ catdrop nodes
+NAME   OPERATOR       WHERE  RELAY              HOP  SHORT LINKS
+alpha  Alice Example  DE     alpha.example.org  yes  yes
+beta   Bob Example    NL     beta.example.net   yes  yes
+gamma  Carol Example  FR     gamma.example.com  yes  yes
 ```
 
-`catdropd` opens TLS to `hop1.example` and asks it to extend to
-`hop2.example`. Inside that it opens TLS to `hop2.example` and asks it to
-extend to the relay, and the relay connection runs inside both. Each hop
-decrypts only its own layer: the first sees your address and the name of the
-second, the second sees the first and the relay, and the relay sees the second
-hop. Each hop resolves the next name itself. The recipient picks hops of its
-own with `catdrop --hops`, and the two chains meet only at the relay.
+`catdrop nodes ping` adds a column with how quickly each relay accepts a
+connection from you. `catdrop nodes update` fetches every registry again now; otherwise a list is
+refreshed when it is more than six hours old. `catdrop nodes remove <url>`
+drops one. If a registry cannot be reached, its last good list is used until
+that list expires.
 
-A hop is `cathop` (`go install github.com/kirillleventcov/catdrop/cmd/cathop@latest`),
-which extends connections only to the hops and relays its operator lists,
-never to anything else:
+**How a node is picked.** With registries and no relay of your own,
+`catdrop send` measures how quickly a random sample of up to six nodes
+answers, and picks at random among the three fastest, preferring nodes that
+offer short links. Picking at random spreads the load, and means no single
+operator sees every client in a region. Each measurement is a connection from
+your address to that node.
+
+**Who you are trusting, and for what.**
+
+- *The registry's maintainer* decides which nodes you are offered. A
+  dishonest one can list only machines it controls, or one operator under
+  several names, and so see more of who talks to whom, or list dead nodes to
+  stop you working. It can never read your files.
+- *A node's operator* sees, on the relay, the addresses that connect, their
+  keys, who sends to whom, how much and when (see
+  [What is protected](#what-is-protected-and-what-is-not)). On the broker, it
+  sees the address that stored and the one that fetched a link. It cannot read
+  the files or open the invitations.
+- *The operator of a node whose browser app you use* is trusted completely by
+  a browser recipient: the page is the code that holds the key and writes the
+  file. The command-line client does not depend on this.
+
+Lists are valid for at most 90 days, so a maintainer who stops signing
+cannot leave a list in use forever. catdrop refuses a list older than one it
+has already seen from the same registry, so whoever serves the file cannot
+roll you back to an earlier list.
+
+## Running a node
+
+`catnode` is everything catdrop needs from a server, in one program: the
+relay (DERP, with WebSockets for browsers), STUN, a hop for private transfers,
+the broker, and optionally the browser app. On a server with a DNS name and
+ports 443/tcp, 80/tcp, 3478/udp and 8443/tcp open:
 
 ```sh
-$ cathop --cert=/etc/ssl/hop1.example.crt --key=/etc/ssl/hop1.example.key \
-    --allow=hop2.example,derp.example.com,catdrop.example
+$ catnode --hostname=node.example.org --acme-email=you@example.org \
+    --operator='Your Name' --country=DE
 ```
 
-It needs a certificate for its own hostname that clients trust, like any
-HTTPS server. It is meant to run next to a DERP relay, and the relay's
-certificate will do, but `derper` holds port 443, so a hop beside it listens
-on another port (`--listen=:8443`), and clients give that port
-(`--hops=hop1.example:8443,...`). A hop in the middle of a chain has to list
-the next hop; a last hop has to list the relay, and the broker too if its
-users open links. By default it logs nothing that names a client;
-`--verbose` logs both neighbours of every connection.
+It gets its certificate from Let's Encrypt (or takes `--cert` and `--key`),
+and prints its registry entry as the one line on standard output; send that
+line to a registry's maintainer to be listed. `--registry=<address>` keeps the
+hop's list of permitted destinations in step with every node your registries
+list, so clients can chain through it.
 
-## Keys and identities
+[deploy/node/README.md](deploy/node/README.md) covers systemd and Docker,
+what you can and cannot see as an operator, bandwidth, and every flag.
 
-**The sender's key is ephemeral by default.** Each `catdropd` run generates a
-fresh WireGuard key in memory and prints an invitation nobody has ever seen.
-When the process exits the key is gone and the invitation is dead forever.
-Reusing a saved key from `tailcat genkey --region=<relay-hostname>` is
-possible with `--identity=<file>`, but anyone who ever held an invitation for
-that key can reach every future session on it, so the flag also demands
-`--i-understand-saved-keys`.
+## Running a registry
 
-**The recipient's identity is persistent by default.** `catdrop` creates a
-client key at `$XDG_CONFIG_HOME/catdrop/client.key` on first run, and the
-browser client keeps one in `localStorage`. This is not just convenience: once
-a sender has locked its allowlist to you, a reconnect presenting a different
-key is dropped silently at the handshake. A recipient that regenerated its key
-could never resume, which is exactly when resuming matters. `--ephemeral` uses
-a throwaway key anyway, and breaks resume.
+Anyone can run a registry. The private key is the registry: keep it offline
+and backed up.
 
-**With `--via` or `--hops`, `catdrop` presents a key derived for each
-invitation.** A
-relay sees every client's key, so one persistent key would let it tell that
-sessions for different invitations share a recipient, whatever address they
-come from. The derived key comes from the persistent one and the invitation,
-so it is the same on every reconnect and resume still works. The exception is
-an invitation the sender bound to your printed key with `--allow`: that key is
-the only one it admits, so `catdrop` presents it and says so.
+```sh
+$ catdrop registry keygen --out=registry.key
+regkey:sp9cNX0428TDaU5NiHWyTURJFkw4LijTZYQ-gpS0dmw
+catdrop: the private key is in registry.key; keep it offline and backed up
+catdrop: people trust your registry as: https://<where you serve it>#regkey:sp9cNX0428TDaU5NiHWyTURJFkw4LijTZYQ-gpS0dmw
+```
 
-**The invitation is a bearer capability.** It contains the session secret, so
-whoever holds it can connect until the sender locks. Share it the way you
-would share a password.
+Collect the entries operators send you into a JSON array, `nodes.json`:
 
-## What this protects, and what it does not
+```json
+[
+ {"name":"alpha","operator":"Alice Example","country":"DE","relay":"alpha.example.org","hop":"alpha.example.org:8443","broker":"https://alpha.example.org"},
+ {"name":"beta","operator":"Bob Example","country":"NL","relay":"beta.example.net","hop":"beta.example.net:8443","broker":"https://beta.example.net"}
+]
+```
 
-Read this before you rely on catdrop, and before you describe it to anyone
-else.
+Sign it, and publish the output at any HTTPS address:
 
-**Protected against:**
+```sh
+$ catdrop registry sign --key=registry.key --name='Example nodes' --out=registry.json nodes.json
+catdrop: signed 2 nodes, valid until 2027-01-15, for key regkey:sp9cNX0428TDaU5NiHWyTURJFkw4LijTZYQ-gpS0dmw
+$ catdrop registry verify 'https://nodes.example.org/registry.json#regkey:sp9cNX0428TDaU5NiHWyTURJFkw4LijTZYQ-gpS0dmw'
+catdrop: "Example nodes" is signed by a key you gave, lists 2 nodes, and is valid until 2027-01-15
+NAME   OPERATOR       WHERE  RELAY              HOP  SHORT LINKS
+...
+```
 
-- **Cloud storage providers.** Nobody reads, retains, scans or loses your file,
-  because nobody else ever has it. There is no copy at rest anywhere.
-- **Passive network observers.** All payload traffic is WireGuard-encrypted end
-  to end. The relay forwards ciphertext it cannot read.
-- **The relay operator**, including you when the relay is yours.
-- **Anyone who reads the broker's storage.** The broker holds a blob encrypted
-  under a key that only ever travels in a URL fragment. Holding the stored
-  ciphertext is not enough to open it.
-- **The recipient learning your IP address, if you pass `--relay-only`.** On
-  `catdropd` it sends every byte through the relay and never tells the
-  recipient any of your addresses; on `catdrop` it does the same for a
-  recipient. It hides you from the peer, not from the relay (see
-  [Known limits](#known-limits)).
-- **The relay and the broker learning your IP address, if you also pass
-  `--via`.** `--via=socks5://127.0.0.1:9050` sends the connection to the relay
-  and every request to the broker through a SOCKS5 proxy such as Tor, and
-  lets the proxy resolve their hostnames. They see the proxy's address
-  instead of yours. It requires `--relay-only`.
-- **The relay and the broker learning your IP address, and any one hop
-  learning both your address and your relay, if you pass `--hops`.** The
-  relay and the broker see your last hop, and each hop sees only the machine
-  before it and the one after it (see [Run a hop](#run-a-hop)). It requires
-  `--relay-only`. With `--via` as well, the proxy reaches your first hop,
-  which then sees the proxy instead of you.
+A list is valid for 30 days by default (`--days`, at most 90). Sign it again
+before then, even if nothing changed: clients stop using an expired list.
+Every new list must be issued later than the last, which `sign` does by
+stamping the current time.
 
-**Not protected against:**
+Signing checks every entry. A node name is 1 to 32 characters of a-z, 0-9 and
+`-`; host names are lower case; a broker is a bare `https://` origin; two
+nodes may not claim the same relay or hop host. To change keys, sign with the
+new key alongside the old (`catdrop registry resign --key=new.key
+registry.json` adds a signature), publish the new key, and drop the old
+signature once your users have moved.
 
-- **The recipient learning the sender's IP address, without `--relay-only`.**
-  By default the sender advertises its public and local addresses to every
-  peer, unprompted. A browser recipient cannot act on those addresses but still
-  receives them, so a browser recipient does **not** mean "IP hidden"; only the
-  sender's `--relay-only` does. Anyone you send an invitation to can run a
-  client that reads them.
-- **Anyone learning that two addresses exchanged data.** With the CLI on both
-  ends, neither side passing `--relay-only`, and successful hole punching, each
-  side learns the other's public IP. That is the protocol working as intended.
-- **The relay operator correlating endpoints.** A relay sees source addresses,
-  destination public keys, byte counts and timing. If you run it, you are that
-  observer, and so is whoever can compel or compromise your VPS provider.
-  `--relay-only` does not change this; it hands the relay every byte.
-  `--via` and `--hops` swap your address for the proxy's or the last hop's
-  and give a recipient a different key for each invitation, but an invitation
-  bound with `--allow` still carries the recipient's one printed key, and the
-  relay can link the sessions that use it.
-- **A recipient who forwards the invitation.** Locking to the first client
-  mitigates this; it does not eliminate it.
-- **Traffic analysis.** No padding, no cover traffic, no fixed-rate
-  transmission. File sizes and transfer timing are visible to the relay. With
-  `--hops`, anyone who sees both sides' first hops can match a sender to a
-  recipient by byte counts and timing alone.
-- **A state-level adversary.** If that is your threat model, the correct tool
-  is OnionShare over Tor, and catdrop is the wrong answer.
+Your admission policy is the only defence against one party joining under
+several names, and "different operators" in a private transfer means
+whatever you vouch for. The format and its rules are documented in
+[internal/registry/doc.go](internal/registry/doc.go).
 
 ## How it works
 
 ```
                  ┌──────────────────────────────┐
-                 │  broker (Cloudflare Worker)  │
+                 │  broker (on a node, or the   │
+                 │  Cloudflare Worker)          │
                  │  stores only sealed blobs    │
                  └──────────────┬───────────────┘
         POST sealed invite      │      GET sealed invite
                  ┌──────────────┴───────────────┐
                  │                              │
-        ┌────────┴──────────┐          ┌────────┴─────────┐
-        │ catdropd (sender) │          │ catdrop / browser│
-        └────────┬──────────┘          └────────┬─────────┘
-                 │                              │
+        ┌────────┴──────────┐          ┌────────┴──────────┐
+        │   catdrop send    │          │ catdrop get, or   │
+        │                   │          │ the browser       │
+        └────────┬──────────┘          └────────┬──────────┘
                  │      ┌────────────────┐      │
-                 └──────┤ derper (yours) ├──────┘
-                   DERP │  TLS hostname  │ DERP
+                 └──────┤ relay (DERP)   ├──────┘
                         └────────────────┘
                  │                              │
                  └───── direct UDP if both ─────┘
-                        sides are native
+                        sides are native and
+                        neither is private
 ```
 
-1. **The sender starts.** `catdropd` builds a manifest of the files (names,
-   sizes, per-chunk BLAKE3 hashes), generates an ephemeral WireGuard key
-   pinned to your relay, and starts a tailcat listener. The tailcat address
-   plus a fresh session secret become the invitation.
+1. **The sender starts.** `catdrop send` builds a manifest of the files
+   (names, sizes, per-chunk BLAKE3 hashes), generates a fresh WireGuard key
+   for the relay it chose, and starts listening in the tunnel. The tunnel
+   address and a fresh session secret make up the invitation.
 
-2. **The invitation travels out of band.** Either you hand the `catdrop1_`
-   string over yourself, or `catdropd` seals it under a random key, posts the
-   ciphertext to the broker, and prints a link with the key in the fragment.
-   The broker is on the path for delivering the invitation only. It never
-   sees file data, and by construction it cannot read what it stores.
+2. **The invitation travels out of band.** Either catdrop prints the
+   `catdrop1_` string, or it seals the invitation under a random key, posts
+   the ciphertext to a broker, and prints a link with the key after the `#`.
+   Browsers and catdrop never send that part to a server. The broker counts
+   how many times the link is fetched and deletes it when the count runs out
+   or it expires. An invitation for anyone is never posted to a broker.
 
-3. **The recipient dials.** `catdrop` (or the wasm client in the browser)
-   connects to the same relay and completes the WireGuard handshake through
-   it. Native peers then run tailcat's NAT traversal and usually upgrade to a
-   direct UDP path; browsers stay on the relay.
+3. **The recipient dials.** `catdrop get` (or the WebAssembly client in the
+   browser) connects to the same relay and completes the WireGuard handshake
+   through it. Native peers then try to set up a direct UDP path; browsers,
+   and private sides, stay on the relay.
 
 4. **HELLO, then lock.** Inside the tunnel the client sends the session secret
-   and its own public key. The sender verifies the key against the
-   connection's source address, and then, unless `--no-lock`, tells the
-   transport to allow only that key from now on. Everyone else is dropped at
-   the handshake.
+   and its public key. The sender checks the key against the connection, and
+   once as many recipients as the invitation is for have arrived, tells the
+   tunnel to accept only their keys from then on. Everyone else is dropped at
+   the handshake, without a reply.
 
 5. **Transfer.** A small framed binary protocol runs inside the tunnel: the
    client fetches the manifest, then requests chunk ranges, verifying each
-   chunk's hash as it lands. Receive mode runs the same protocol the other
-   way.
+   chunk's hash as it lands. An inbox runs the same protocol the other way.
 
-Three mechanisms bind an invitation to one recipient, strongest first:
-`--allow` (silence for everyone else from the first packet), the
-lock-after-first-contact default (silence for everyone else after the first
-client), and the session secret alone (the fallback when a peer has no stable
-identity; the content stays protected, the server's existence does not).
-Between `catdropd` starting and the first client connecting, anyone holding
-the invitation can complete a handshake and confirm a server is there. Locking
-closes that window on first contact; it does not close it retroactively.
+6. **DONE.** When a recipient has every file, verified, or a visitor has
+   uploaded everything it came to upload, its client says so with a DONE
+   frame. The sender counts a recipient as finished on that word alone, not
+   on what it has written, so a recipient who resumes from a new invitation
+   after the sender restarted also finishes it, and a visitor who disconnects
+   without DONE has not finished. The sender takes the client's word for
+   it; a client that says so early only cuts itself off.
 
-## Hosting the web app
+Every frame is one type byte, a four-byte big-endian payload length, and the
+payload. One connection carries one conversation at a time, with no
+pipelining:
 
-The recipient-side web app and the broker are two Cloudflare Workers that must
-share an origin. An invitation link is `<base>/i/<id>#<key>`, and both the
-page and `catdrop` derive the broker's API (`<base>/api/i/<id>`) from that
-same base. Deploy the broker first, from `worker/`, then the web app from
-`web/worker/`; [worker/README.md](worker/README.md) and
-[web/README.md](web/README.md) have the exact commands. Then point senders at
-the page's origin with `--broker=https://catdrop.example`.
+| Type | Direction | Payload |
+|------|-----------|---------|
+| `0x01` HELLO | client to sender | version, 32-byte session secret, client identity |
+| `0x02` MANIFEST | client to sender | none |
+| `0x03` GET | client to sender | file index, offset, length |
+| `0x04` PUT_BEGIN | client to sender | relative path, size |
+| `0x05` PUT_DATA | client to sender | bytes |
+| `0x06` PUT_END | client to sender | none |
+| `0x07` DONE | client to sender | none: the client has all it came for, or has sent all it had |
+| `0x81` OK | sender to client | none |
+| `0x82` ERR | sender to client | message |
+| `0x83` MANIFEST_RES | sender to client | the manifest, as JSON |
+| `0x84` DATA | sender to client | bytes of the GET in flight |
+| `0x85` END | sender to client | none: ends a run of DATA |
 
-The browser client is tailcat compiled to WebAssembly, 25.5 MiB uncompressed
-and 5.1 MiB over the wire. That is over Cloudflare Pages' per-file cap, so it
-is served from R2 with per-request `Content-Encoding` negotiation. It is
-cached after the first load.
+[internal/wire/frame.go](internal/wire/frame.go) is the definition, and
+`web/src/wire.ts` mirrors it.
 
-Without the Workers, everything still works: `catdropd` prints a direct
-invitation, which carries the same capability and simply has no expiry and no
-burn-on-read.
+Three mechanisms bind an invitation to its recipients, strongest first:
+`--allow` (silence for everyone else from the first packet), the lock after
+the first N recipients (silence for everyone else after that), and the session
+secret alone (the fallback for a peer with no stable identity, which protects
+the contents but not the fact that a sender is there). Between the sender
+starting and its last admitted recipient connecting, anyone holding the
+invitation can complete a handshake and confirm a sender is there.
 
-## Command reference
+**Keys.** The sender's key is new on every run, so an invitation dies with
+the process. `--identity=<file> --i-understand-saved-keys` reuses a saved key
+from `tailcat genkey`, which gives every run the same address: anyone who
+held an old invitation can reach the new run. The recipient's key is
+persistent (in the browser, in `localStorage`), because a sender that has
+locked to it drops any other key, so a recipient that changed key could never
+resume. With `--private`, `--hops` or `--via`, catdrop presents a key derived
+from that one for each invitation, so a relay cannot tell that two sessions
+share a recipient; it is the same on every reconnect, so resume still works.
+An invitation made with `--allow` admits only the printed key, so catdrop
+presents that one, and says so.
 
-### `catdropd`
+## What is protected, and what is not
+
+Read this before you rely on catdrop, and before you describe it to anyone
+else.
+
+**Always protected.** The contents of your files, against everyone but the
+two ends: the relay, the hops and any network in between carry WireGuard
+ciphertext, and no copy is stored anywhere. The broker holds invitations it
+cannot open. Every chunk is checked against the hash in the manifest as it
+arrives, so damaged data is never written as part of a finished file.
+
+**Who learns what.** "Your address" means your public IP address; "default" is
+a transfer without `--private`.
+
+| Who | Default | With `--private` and a two-hop chain |
+|-----|---------|-------------------------------------|
+| The other side | your public and local addresses | not your addresses |
+| The relay's operator | your address; your key; which keys talk, how much, when | the last hop's address; the same traffic pattern |
+| The broker's operator | the address that stored the link and each one that fetched it | the last hop's address |
+| The first hop | (no hop) | your address, and the second hop it extends to |
+| The second hop | (no hop) | the first hop's address, and the relay |
+| Nodes measured before sending | that your address uses catdrop | (no measuring) |
+| Whoever serves a registry | that your address uses catdrop | the same |
+| Anyone who forwards the invitation | nothing, once it is used; before that, they can take your place | the same |
+
+If `--private` warned that it found no hop chain, only the first row's
+protection applies: the relay and the broker see your address, as in the
+default column, and the other side still does not.
+
+**Not protected, in any mode:**
+
+- **Traffic analysis.** File sizes and timing are visible to the relay, and
+  to anyone watching both ends. There is no padding, no cover traffic and no
+  fixed-rate sending.
+- **A recipient who forwards an invitation before using it**, or an
+  invitation for anyone, which is public by design.
+- **Revocation.** A link that has been used up stops anyone new from opening
+  it. It does not take access away from anyone who already did. The transfer
+  stops working when the sender's `catdrop send` stops, and nothing else ends
+  it; that is why `--expire` always applies.
+- **Colluding operators**, or a registry that lists several machines of one
+  operator under different names (see
+  [Private transfers](#private-transfers)).
+- **A browser recipient's code.** The node serving the page can serve any
+  code it likes.
+- **A state-level adversary.** If that is your threat model, use OnionShare
+  over Tor. catdrop is the wrong tool.
+
+## Reference
+
+### Commands
 
 ```
-catdropd --relay=<host> [flags] <file>...
-catdropd --relay=<host> --receive=<dir> [flags]
+catdrop send [flags] <file or folder>...     offer files; prints an invitation
+catdrop get [flags] <invitation> [folder]    download (also: receive, open)
+catdrop inbox [flags] [folder]               accept uploads; prints an invitation
+catdrop put [flags] <invitation> <file or folder>...
+catdrop ui                                   the app
+catdrop nodes [add <address> | remove <url> | update | ping]
+catdrop config [set <name> <value> | unset <name> | get <name> | path]
+catdrop key                                  this machine's public key, for --allow
+catdrop registry keygen | sign | resign | verify
+catdrop version
 ```
+
+`catdrop <command> --help` lists every flag of a command. Flags may come
+before or after the file names; `--` ends the flags, for a file whose name
+starts with `-`.
+
+The flags shared by `send` and `inbox`:
 
 | Flag | Default | Meaning |
 |------|---------|---------|
-| `--relay` | | Your relay's hostname. Required unless `--relay-region` or `--identity` is given. |
-| `--relay-region` | | A DERP region as JSON, or `@file`. For several relays in one region, or the local test relay. |
-| `--port` | `8080` | TCP port served inside the tunnel. |
-| `--expire` | `30m` | Exit after this long. The invitation dies with the process. |
-| `--once` | `false` | Exit as soon as the transfer completes. |
-| `--receive` | | Accept files into this directory instead of sending. |
-| `--allow` | | Recipient public keys to allow from the very first handshake. |
-| `--no-lock` | `false` | Do not bind the invitation to the first client. |
-| `--hint` | derived | Short description shown before the recipient connects. |
-| `--broker` | | Broker base URL. Without it, a direct invitation is printed. |
-| `--ttl` | `1h` | How long the broker keeps the invitation. |
-| `--max-uses` | `1` | How many times it may be fetched from the broker. |
-| `--relay-only` | `false` | Send everything through the relay and never tell the recipient your IP addresses. The relay still sees them. |
-| `--via` | | Reach the relay and the broker through a SOCKS5 proxy, e.g. `socks5://127.0.0.1:9050` for Tor, so they see its address instead of yours. Requires `--relay-only`. |
-| `--hops` | | Reach the relay and the broker through these `cathop` hops in order, e.g. `hop1.example,hop2.example` (port 443 unless given). Requires `--relay-only`; with `--via`, the proxy reaches the first hop. |
-| `--verbose` | `false` | Enable tailcat's logging. **Writes peer keys and IP addresses.** |
-| `--identity` | | Reuse a saved key from `tailcat genkey`. Requires `--i-understand-saved-keys`. |
+| `--expire` | `30m` | Stop after this long, whatever has happened. |
+| `--keep` | off | Keep serving after everyone has finished, until `--expire`. |
+| `--anyone` | off | No limit on who may open the invitation. |
+| `--to` | `1` | How many people the invitation is for. |
+| `--allow` (send) | | Recipient keys to admit, and nobody else. |
+| `--pick` (send) | off | Choose files in the system's dialog. |
+| `--copy` | off | Also copy the invitation to the clipboard. |
+| `--hint` | file count and size | What the recipient sees before connecting. |
+| `--relay`, `--relay-region` | | A relay of your own, by hostname or as a DERP region file. |
+| `--broker` | the node's | Where to store a short link; `none` prints the whole invitation. |
+| `--ttl` | `--expire` | How long the broker keeps the link (brokers cap this at a day). |
+| `--node` | nearest | Which public node to use, by name. |
 
-### `catdrop`
+The flags shared by `get` and `put`: `--yes` (get: do not ask),
+`--ephemeral`, `--identity=<file>`, and `--out=<folder>` (get).
+
+The flags every transfer command takes: `--private`, `--relay-only`,
+`--hops`, `--via`, `--ca=<pem>` (extra certificates to trust, for nodes of
+your own), `--config=<file>`, `--json`, `--control`, and `--verbose`, which
+writes peer keys and IP addresses.
+
+### Settings
+
+`catdrop config` shows every setting and what it means; `catdrop config path`
+prints where they are kept (`~/.config/catdrop/config.json` on Linux,
+`~/Library/Application Support/catdrop/config.json` on macOS). A flag given
+on the command line wins over a setting.
+
+| Setting | Meaning |
+|---------|---------|
+| `registries` | Signed lists of public nodes, comma separated. `catdrop nodes add` edits it. |
+| `relay` | Hostname of your own relay; several, comma separated, are alternates. |
+| `relay-region` | Path to a DERP region file, instead of `relay`. |
+| `broker` | Base URL to store short links at. |
+| `node` | Name of the public node to prefer. |
+| `private` | `true` (or `yes`, `on`) makes every transfer private. |
+| `hops` | A fixed hop chain for private transfers. |
+| `via` | A SOCKS5 proxy for private transfers. |
+| `ca` | A PEM file of certificates to trust besides the system's. |
+| `download-dir` | Where downloads and an inbox go when no folder is given. |
+
+`hops` and `via` apply only to transfers that are private or relay-only.
+
+### Events, for programs
+
+`--json` writes one JSON object per line to standard output instead of text;
+the app reads exactly this. Each has an `event` field:
+
+| Event | Fields | Meaning |
+|-------|--------|---------|
+| `log` | `level` (`info`, `warn`), `message` | A message for the person watching. |
+| `hashing` | `file`, `done`, `total` | Preparing an offer. |
+| `offer` | `mode`, `files`, `total_size` | What the sender offers. |
+| `network` | `relay`, `node`, `private`, `hops`, `via`, `broker` | How this side reaches the other. |
+| `invitation` | `invitation`, `kind` (`link`, `direct`), `mode`, `expires_at`, `recipients` or `anyone` | What to hand over. |
+| `peer` | `peer`, `state` (`connected`, `done`, `gone`), `peers_done` | A recipient, on the sending side. |
+| `progress` | `file`, `done`, `total`, `overall_done`, `overall_total`, `peer` | Bytes moved. |
+| `received` | `file`, `path`, `total` | A file arrived in an inbox. |
+| `opened` | `hint` | An invitation was opened. |
+| `connecting` | | The tunnel is coming up. |
+| `manifest` | `mode` (`send`, `receive`), `files`, `total_size` | What the other side offers or accepts. |
+| `saved`, `uploaded` | `file`, `path` | One file done. |
+| `end` | `reason` (`complete`, `expired`, `interrupted`, `error`), `message`, `code` | Always the last event. `expired` carries a message when not everyone the invitation was for finished. `code` names an error a program may want to act on: `setup` (no relay or registry), `invitation` (not one, incomplete, or gone), `unreachable` (the other side did not answer), `dropbox` and `offer` (opened with the wrong command), `unclaimed` (expired before everyone finished). |
+
+A sending session, with the `hashing`, `log` and intermediate `progress`
+events left out:
 
 ```
-catdrop get <invitation>          download what the sender is offering
-catdrop put <invitation> <file>   upload to a sender in receive mode
-catdrop key                       print this client's public key
+{"event":"offer","mode":"send","files":[{"name":"beach.jpg","size":1200000}],"total_size":1200000}
+{"event":"network","relay":["node.example.org"],"broker":"https://node.example.org"}
+{"event":"invitation","mode":"send","invitation":"https://node.example.org/i/cD7SkXijhjqtxoeTB3nHww#uZFm2iuhYa6twQrc0t2kpryYMz_QnsSi-nzM2blERDg","kind":"link","expires_at":1797437645,"recipients":1}
+{"event":"peer","peer":"e7bd5e","state":"connected"}
+{"event":"progress","done":1200000,"total":1200000,"peer":"e7bd5e"}
+{"event":"peer","peer":"e7bd5e","state":"done","peers_done":1}
+{"event":"end","reason":"complete"}
 ```
 
-| Flag | Default | Meaning |
-|------|---------|---------|
-| `--out` | `.` | Directory to write downloads into. |
-| `--identity` | `$XDG_CONFIG_HOME/catdrop/client.key` | This client's persistent identity. |
-| `--ephemeral` | `false` | Use a throwaway identity, and keep no copy of a fetched invitation. Breaks resume. |
-| `--yes` | `false` | Do not ask before downloading. |
-| `--relay-only` | `false` | Send everything through the relay and never tell the sender your IP addresses. The relay still sees them. |
-| `--via` | | Reach the relay and the broker through a SOCKS5 proxy, e.g. `socks5://127.0.0.1:9050` for Tor, so they see its address instead of yours. Requires `--relay-only`. |
-| `--hops` | | Reach the relay and the broker through these `cathop` hops in order, e.g. `hop1.example,hop2.example` (port 443 unless given). Requires `--relay-only`; with `--via`, the proxy reaches the first hop. |
-| `--verbose` | `false` | Enable tailcat's logging. |
+With `--control`, catdrop also reads instructions from standard input, one
+JSON object per line: `{"cmd":"stop"}`, and for `get`,
+`{"cmd":"accept","dir":"..."}` or `{"cmd":"cancel"}` once the `manifest`
+event has arrived. Closing standard input stops it, as Ctrl-C would.
+`get --json` needs `--yes` or `--control`. Pass `-` instead of the invitation
+to read it from the `CATDROP_INVITATION` environment variable, which other
+users of the machine cannot read the way they can read a command line.
 
-### `cathop`
+## Repository layout
 
 ```
-cathop --cert=<file> --key=<file> --allow=<host[:port]>,... [flags]
-```
-
-| Flag | Default | Meaning |
-|------|---------|---------|
-| `--cert` | | TLS certificate chain for the hop's hostname, PEM. Required. |
-| `--key` | | Private key for `--cert`, PEM. Required. |
-| `--allow` | | The hops and relays, and the broker, that the hop may extend to, as `host[:port]` (port 443 unless given). Required. |
-| `--listen` | `:443` | Address to accept connections on. |
-| `--verbose` | `false` | Log both neighbours of every connection. **Writes clients' IP addresses.** |
-
-## Hacking on it
-
-```
-.
-  internal/transport/   the ONLY package importing tailcat
-  internal/wire/        framing and manifest
-  internal/dropfs/      manifests, .part files, resume state
-  internal/session/     the request/response conversation
-  internal/invite/      sealed invitations and the broker client
-  internal/via/         the SOCKS5 proxy behind --via
-  internal/hop/         the hop chain behind --hops, and cathop's forwarding
-  internal/e2e/         end-to-end tests over a real tunnel
-  cmd/catdropd/         sender daemon
-  cmd/catdrop/          command-line client
-  cmd/cathop/           hop forwarder
-  cmd/catdropwasmbuild/ builds the browser client
-  wasm/                 browser client entrypoint
-  web/                  browser app, and the Worker that serves it
-  worker/               the invitation broker
-  deploy/derper/        relay provisioning
-  scripts/              local test relay
-  testdata/             wire-format vectors shared by Go and TypeScript
+cmd/catdrop/          the command-line client
+cmd/catnode/          the node: relay, STUN, hop, broker, web app
+cmd/cathop/           a stand-alone hop
+cmd/catdropwasmbuild/ builds the browser client
+internal/engine/      what a transfer does, reported as events
+internal/transport/   the ONLY package importing tailcat
+internal/wire/        framing and manifest
+internal/dropfs/      manifests, .part files, resume state
+internal/session/     the request/response conversation in the tunnel
+internal/invite/      sealed invitations and the broker client
+internal/registry/    signed node lists, and choosing nodes and hops
+internal/hop/         hop chains, and a hop's forwarding
+internal/via/         the SOCKS5 proxy behind --via
+internal/node/        catnode's servers
+internal/broker/      catnode's in-memory broker
+internal/config/      the settings file
+internal/desktop/     clipboard and file dialogs
+internal/ui/          the app behind 'catdrop ui'
+internal/e2e/         end-to-end tests over a real tunnel
+wasm/                 browser client entry point
+web/                  browser app, and the Worker that serves it
+worker/               the Cloudflare Worker broker
+deploy/node/          running catnode: systemd, Docker
+deploy/derper/        running a bare derper relay
+scripts/              a bare local relay, without catnode
+testdata/             vectors shared by Go and TypeScript
 ```
 
 `internal/transport` is the only package that imports tailcat, whose README
-says its Go API, CLI flags, output format and wire format may all change. A
-breaking upstream change should touch one directory. tailcat itself is not in
-this tree; it is pinned by commit in `go.mod` and read from the module cache:
+says its Go API, CLI flags, output format and wire format may all change, so
+a breaking upstream change touches one directory. tailcat is pinned by commit
+in `go.mod`; read it from the module cache with
+`go list -m -f '{{.Dir}}' github.com/tailscale/tailcat`. The implementation
+was verified against tailcat `8892941` (2026-08-29) and `tailscale.com` at
+`246c82a` (2026-07-20); re-check the assumptions recorded in that package's
+comments on every bump.
+
+## Development and tests
 
 ```sh
-$ go list -m -f '{{.Dir}}' github.com/tailscale/tailcat
+$ make test          # go vet, go test, and the TypeScript tests
+$ make web           # build the browser client into web/public
+$ make dev-node      # a node on 127.0.0.1 to try things against
 ```
 
-The implementation was verified against tailcat commit `8892941`
-(2026-08-29) and `tailscale.com` at `246c82a` (2026-07-20). Re-check the
-assumptions recorded in that package's comments on every bump.
+The end-to-end tests start a real relay in-process and run transfers through
+a real tunnel: folders, several recipients and no limit, resume, inbox, the
+lock, and the drain on exit. The command-line tests start three nodes and a
+signed registry and run `send` and `get` with nothing else configured.
+Relay-only mode is checked by a tap between the peers and the relay that reads
+every packet delivered and fails on any address a peer is sent, with a control
+run showing the tap catches them in the default mode. `--via` is checked with
+a relay whose name only a stand-in SOCKS proxy can resolve. `--hops` is
+checked with two hops per side in separate processes: each hop's log, and the
+relay's, must show its two neighbours only. `testdata/wire-vectors.json` is
+checked by both the Go code and the TypeScript mirror, so the two cannot drift
+apart silently.
 
-### Tests
-
-```sh
-$ go test ./...                        # includes end-to-end over a real relay
-$ cd worker && bun test                # broker
-$ cd web && bun test && bun run typecheck
-$ cd web/worker && bunx wrangler deploy --dry-run --outdir /tmp/catdrop-web   # asset and binding check
-```
-
-The end-to-end tests start a real DERP relay in-process and run actual
-transfers through a real tunnel: manifest, chunked transfer, resume, receive
-mode, the allowlist lock, and the drain-on-exit behaviour. Relay-only mode is
-checked by a tap between the peers and the relay that reads every packet
-delivered, together with a control run showing the same tap does catch the
-addresses sent in the default mode. `--via` is checked by the same tap with a
-relay whose hostname only a stand-in SOCKS proxy can resolve: the test fails
-on any connection to the relay that the proxy did not make, and on any lookup
-of that name by the local resolver. Its control run shows both are caught
-without `--via`. `--hops` is checked by running a transfer with two
-in-process hops per side, sender and recipient in separate processes: every
-hop's log, and the relay's, must show connections from and to its two
-neighbours only, told apart by IP and port, and each side's resolver must be
-asked for its first hop and nothing else.
-`testdata/wire-vectors.json` is checked by both the Go implementation and the
-TypeScript mirror, so the two cannot drift apart silently.
-
-### The broker, locally
-
-```sh
-$ cd worker
-$ echo 'RATE_LIMIT_SALT=local-dev-salt' > .dev.vars      # gitignored
-$ bunx wrangler d1 execute catdrop --file=./schema.sql --local
-$ bunx wrangler dev --port 8787
-```
-
-Then `catdropd --broker=http://127.0.0.1:8787 ...` prints a link instead of a
-direct invitation, `catdrop get '<link>'` fetches and opens it, and fetching
-it a second time is a 404.
-
-### The browser, locally
-
-Not exercised by the automated tests; this is the manual path.
-
-1. Start the local relay as above, then open `https://127.0.0.1:3340` in the
-   browser once and accept the self-signed certificate. The browser reaches
-   the relay over WebSockets and does its own TLS, so the hash pin in the
-   region file means nothing to it.
-2. `cd web && bun install && bun run build` to build the wasm and the bundle.
-3. Run the broker as above, and in another terminal
-   `cd web/worker && bunx wrangler dev --port 8788`. Concurrent `wrangler dev`
-   sessions resolve service bindings to each other, so `/api/*` on 8788
-   reaches the broker.
-4. `catdropd --relay-region=@.local-relay/region.json --broker=http://127.0.0.1:8788 ./some-file`
-   and open the printed link.
+The Cloudflare Worker broker and the browser app can be run locally with
+`wrangler dev`; see [worker/README.md](worker/README.md) and
+[web/README.md](web/README.md). A node with `--web-dir=web/public` serves the
+same app with no Cloudflare account.
 
 ## Known limits
 
-- **Browser transfers are relay-only**, so throughput is bounded by your
-  relay, not by the two endpoints' links. Every byte crosses it twice.
+- **Browser transfers always go through the relay**, so their speed is the
+  relay's, and every byte crosses it twice. A browser cannot hole punch, use
+  hops, send files, or run an inbox; it can download, and upload into an
+  inbox.
 - **Firefox and Safari cannot stream downloads to disk.** There the browser
-  client holds the file in memory and caps transfers at 512 MiB. Use `catdrop`
+  holds the file in memory and refuses transfers over 512 MiB. Use `catdrop`
   or a Chromium-based browser for anything larger.
-- **The browser cannot send.** Offering files means running `catdropd`; the
-  wasm client only ever dials out. Browser-to-browser is not a thing.
-- **`catdropd`'s peer map is never pruned.** Until the allowlist locks, anyone
-  with the invitation can repeatedly handshake under fresh keys and grow it.
-  `--expire` bounds the damage; nothing else does.
+- **A link opens the browser app only if its node serves it** (`catnode
+  --web-dir`). Other nodes answer the link with a short page that says how to
+  open it with `catdrop get`. Nothing in a registry says which nodes serve
+  the app.
+- **Short links last at most a day**, whatever `--expire` says, because
+  brokers cap how long they keep one; a node's broker also loses its links
+  when it restarts. A direct invitation (`--broker=none`) lasts as long as the
+  sender runs.
+- **The sender's peer table is never pruned.** Until the invitation locks
+  (and with `--anyone`, never), anyone holding it can handshake repeatedly
+  under fresh keys and grow it. `--expire` bounds the damage.
 - **One stream per connection.** No pipelining and no multiplexing, because
   the browser client is single-stream by construction.
-- **A client that exits pauses briefly.** The whole TCP stack runs in the
-  client process too, and tearing it down the instant a stream closes can
-  discard the final ACK, leaving the sender to wait out its drain timeout.
-  `catdrop` and the browser client keep the engine up for a quarter of a
-  second after the last close.
-- **`--relay-only` hides your IP from the peer, not from the relay.** Your
-  connection to the relay comes from your real address, as in every session.
-  It also covers only the side that passes it: a peer without it still
-  advertises its own addresses, though a relay-only side never uses them. And
-  every byte crosses the relay twice, so throughput is the relay's, as for
-  browser transfers.
-- **`--relay-only` rests on two debug settings of Tailscale's networking
+- **Relay-only mode rests on two debug settings of Tailscale's networking
   stack**, `TS_DEBUG_ALWAYS_USE_DERP` and `TS_DEBUG_OMIT_LOCAL_ADDRS`, which
-  carry no stability promise. What vouches for it is an end-to-end test that
-  reads every packet the relay delivers and fails on any address a peer is
-  sent. Re-run `go test ./internal/e2e` on every tailcat or `tailscale.com`
-  bump.
-- **`--via` hides your IP from the relay and the broker, nothing more.** The
-  proxy sees which relay and broker you use, when, and how much you send,
-  though not what. Tailscale's network checks probe the relay directly over
-  STUN and ICMP, which cannot cross a proxy, so `--via` aims those probes at
-  127.0.0.1. What vouches for that is the `--via` end-to-end test (see
-  [Tests](#tests)); re-run it on every bump as well.
-- **`--hops` takes a list you write by hand.** There is no public list of
-  hops yet. Nothing checks that your hops are run by different people on
-  different networks, and nothing can prove that a hop does not log; two hops
-  with one operator, or a first hop and a relay with one operator, see both
-  ends. The first hop sees your address, and the last hop must list the
-  broker for a link to open through it.
-- **`cathop` reads its certificate once**, at start. Restart it after the
-  certificate is renewed.
-- **Without `--via` or `--hops`, the relay connection follows
-  `HTTPS_PROXY`**, as the broker requests always have. That is not a
-  substitute for either: it honours `NO_PROXY` and skips relays on loopback
-  addresses, so it can fall back to connecting directly without telling you.
+  carry no stability promise. The end-to-end tap test is what vouches for it;
+  re-run `go test ./internal/e2e` on every tailcat or `tailscale.com` bump.
+- **`--via` hides your address from the relay and the broker, nothing more.**
+  The proxy sees which relay and broker you use, when and how much. Tailscale's
+  network checks, which would probe the relay over STUN and ICMP from your
+  address, are pointed at 127.0.0.1 instead.
+- **Without `--via` or hops, the relay connection follows `HTTPS_PROXY`**, as
+  broker requests do. That is not a substitute for either: it honours
+  `NO_PROXY` and skips relays on loopback addresses, so it can connect
+  directly without telling you.
+- **The app's file dialogs, clipboard button and "Show in folder" have not
+  been exercised on Windows or Linux.** They shell out to what each desktop
+  provides (PowerShell, zenity or kdialog, `xdg-open`); where none is found
+  the app asks for a typed path instead.
+- **`cathop` reads its certificate once**, at start; restart it after a
+  renewal. `catnode` rereads its certificate files when they change.
 
-## Stability
+catdrop is young and tracks tailcat, which promises no stability of its own.
+Invitations, the protocol inside the tunnel, the registry format and the flags
+may all change until there is a tagged release.
 
-catdrop is young and tracks tailcat, which promises no API, CLI or wire-format
-stability of its own. Invitations, the framing inside the tunnel, and the
-flags may all change between commits until there is a tagged release. Pin a
-commit if you depend on it.
-
-## License
+## Licence
 
 BSD-3-Clause, matching tailcat. See [LICENSE](LICENSE).

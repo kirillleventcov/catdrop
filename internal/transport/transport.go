@@ -46,7 +46,7 @@ func (pk PeerKey) Raw() ([]byte, error) { return rawOfPeerKey(pk) }
 // PeerKeyFromRaw parses the wire encoding produced by PeerKey.Raw.
 func PeerKeyFromRaw(b []byte) (PeerKey, error) { return peerKeyFromRaw(b) }
 
-// ErrNoPeerKey is returned by AllowOnly when the peer's full identity is not
+// ErrNoPeerKey is returned by AllowOnly when a peer's full identity is not
 // available, so the transport-level lock cannot be engaged. Callers must fall
 // back to pinning the PeerID and rejecting HELLO from any other one, and must
 // say so loudly: that fallback still authenticates the data plane, but it
@@ -62,21 +62,25 @@ type Listener interface {
 	// Accept returns the next connection, or ctx's error.
 	Accept(ctx context.Context) (Conn, error)
 
-	// AllowOnly restricts the server to the single peer pk for all
-	// SUBSEQUENT handshakes.
+	// AllowOnly restricts the server to exactly the peers pks for all
+	// SUBSEQUENT handshakes. It needs at least one key, and checks every key
+	// before adding any, so an error leaves the server as it was.
 	//
 	// Two properties matter to callers:
 	//
 	// It gates new handshakes only. A peer that has already handshaked keeps
 	// its established session, because the underlying peer map is never
-	// pruned. In practice nobody else has handshaked at the point this is
-	// called, but a token leaked before the first connection changes that.
+	// pruned. In practice nobody outside pks has handshaked at the point this
+	// is called, but a token leaked before the recipients connected changes
+	// that.
 	//
-	// It is one-way. There is no way to reopen the server: tailcat has no
-	// RemoveAllowedClient. A mis-pinned session is recovered by restarting
+	// It is one-way. A second call is an error, and there is no way to reopen
+	// the server: tailcat has no RemoveAllowedClient. So the whole set has to
+	// be known before calling, which is why a session waits until its last
+	// recipient has arrived. A mis-pinned session is recovered by restarting
 	// the server, which is cheap because the key is ephemeral and the token
 	// dies with the process anyway.
-	AllowOnly(pk PeerKey) error
+	AllowOnly(pks ...PeerKey) error
 
 	// Drain blocks until every connection has been acknowledged closed by the
 	// peer, or ctx expires.

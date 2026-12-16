@@ -11,6 +11,7 @@
  * deliberately rather than left to fail as an out-of-memory crash partway
  * through a large transfer.
  */
+import { baseName, isNested, safePath } from "./names.ts";
 import type { ManifestFile } from "./wire.ts";
 
 /** A sink that accepts verified chunks in any order. */
@@ -52,6 +53,7 @@ type FileSystemFileHandle = {
 
 type FileSystemDirectoryHandle = {
   getFileHandle(name: string, opts?: { create?: boolean }): Promise<FileSystemFileHandle>;
+  getDirectoryHandle(name: string, opts?: { create?: boolean }): Promise<FileSystemDirectoryHandle>;
 };
 
 /**
@@ -93,7 +95,11 @@ export class FileSink implements ChunkSink {
   }
 }
 
-/** MemorySink accumulates a file and hands it over as a download at the end. */
+/**
+ * MemorySink accumulates a file and hands it over as a download at the end.
+ * A browser download has no folders, so a nested name is saved under its
+ * last component.
+ */
 export class MemorySink implements ChunkSink {
   private parts: (Uint8Array | undefined)[];
   private done = false;
@@ -139,14 +145,20 @@ export class MemorySink implements ChunkSink {
  * a user gesture, and that gesture is spent by the first picker: opening the
  * second file's picker after the first file has finished downloading throws.
  * So a single file gets a save dialog, and several files get one directory
- * dialog and a file each inside it, both before any byte is requested.
+ * dialog and a file each inside it, both before any byte is requested. A
+ * name with folders in it, from a sent directory, always gets the directory
+ * dialog, even alone, because a save dialog cannot recreate the folders.
  *
- * Names inside a chosen directory are made unique rather than overwriting:
- * the name comes from the sender, and a transfer should not be able to
- * replace something the recipient already had.
+ * Every name is checked with safePath before any dialog opens, so an offer
+ * that cannot be saved fails before the user has chosen anything. Folders a
+ * name needs are created inside the chosen one, and existing folders are
+ * reused. Files are made unique rather than overwritten: the name comes from
+ * the sender, and a transfer should not be able to replace something the
+ * recipient already had.
  */
 export async function openSinks(files: ManifestFile[]): Promise<ChunkSink[]> {
   if (files.length === 0) return [];
+  const paths = files.map((f) => safePath(f.name));
 
   if (!streamingSupported()) {
     const total = files.reduce((n, f) => n + f.size, 0);
@@ -157,20 +169,25 @@ export async function openSinks(files: ManifestFile[]): Promise<ChunkSink[]> {
           `Use the catdrop command-line client, or a Chromium-based browser.`,
       );
     }
-    return files.map((f) => new MemorySink(f.name, Math.ceil(f.size / f.chunk_size)));
+    return files.map((f, i) => new MemorySink(baseName(paths[i]), Math.ceil(f.size / f.chunk_size)));
   }
 
   const g = globalThis as unknown as Required<Picker>;
-  if (files.length === 1) {
-    const f = files[0];
-    const handle = await g.showSaveFilePicker({ suggestedName: f.name });
-    return [await FileSink.fromHandle(handle, f.chunk_size)];
+  if (files.length === 1 && !isNested(paths[0])) {
+    const handle = await g.showSaveFilePicker({ suggestedName: paths[0] });
+    return [await FileSink.fromHandle(handle, files[0].chunk_size)];
   }
 
-  const dir = await g.showDirectoryPicker({ mode: "readwrite" });
+  const root = await g.showDirectoryPicker({ mode: "readwrite" });
   const sinks: ChunkSink[] = [];
-  for (const f of files) {
-    const handle = await dir.getFileHandle(await uniqueName(dir, f.name), { create: true });
+  for (const [i, f] of files.entries()) {
+    const parts = paths[i].split("/");
+    const name = parts.pop() as string;
+    let dir = root;
+    for (const part of parts) {
+      dir = await dir.getDirectoryHandle(part, { create: true });
+    }
+    const handle = await dir.getFileHandle(await uniqueName(dir, name), { create: true });
     sinks.push(await FileSink.fromHandle(handle, f.chunk_size));
   }
   return sinks;

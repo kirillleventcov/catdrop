@@ -2,10 +2,13 @@ package transport
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"strings"
 	"sync"
@@ -27,8 +30,37 @@ type Identity struct {
 	pk *tailcat.PrivateKey
 }
 
+// Relay is one relay node an identity is pinned to.
+type Relay struct {
+	// Host is the relay's hostname, or an IP address literal for a relay
+	// without one.
+	Host string
+	// DERPPort is the relay's TLS port. 0 means 443.
+	DERPPort int
+	// STUNPort is the relay's STUN port. 0 means 3478 and -1 means the relay
+	// runs no STUN.
+	STUNPort int
+	// CertPin, if set, is the lower-case hex SHA-256 of the one certificate
+	// the relay must present, in place of checking its certificate against
+	// the system's authorities. It is how a relay with a self-signed
+	// certificate is used; a caller sets it only after establishing by its
+	// own means that the certificate is the relay's.
+	CertPin string
+}
+
 // NewIdentity returns a fresh ephemeral identity pinned to the given relay
-// hostnames (all alternates within one region).
+// hostnames (all alternates within one region), on the default ports. It is
+// NewIdentityForRelays for the common case.
+func NewIdentity(relayHosts []string) (*Identity, error) {
+	relays := make([]Relay, len(relayHosts))
+	for i, h := range relayHosts {
+		relays[i] = Relay{Host: h}
+	}
+	return NewIdentityForRelays(relays)
+}
+
+// NewIdentityForRelays returns a fresh ephemeral identity pinned to the given
+// relays, all alternates within one region.
 //
 // Ephemeral is the default on purpose. The token is a bearer capability with
 // no expiry and no revocation, so process exit is the only real revocation
@@ -36,10 +68,11 @@ type Identity struct {
 // true.
 //
 // No network access happens here: a hostname region is resolved by the DERP
-// client at connect time, not by a map fetch.
-func NewIdentity(relayHosts []string) (*Identity, error) {
+// client at connect time, not by a map fetch. The ports travel in the token,
+// so a recipient reaches the relay on the same ones.
+func NewIdentityForRelays(relays []Relay) (*Identity, error) {
 	pk := tailcat.NewPrivateKey()
-	reg, err := regionOf(relayHosts)
+	reg, err := regionOf(relays)
 	if err != nil {
 		return nil, err
 	}
@@ -52,21 +85,45 @@ func NewIdentity(relayHosts []string) (*Identity, error) {
 	return &Identity{pk: pk}, nil
 }
 
-func regionOf(relayHosts []string) (*tailcfg.DERPRegion, error) {
+func regionOf(relays []Relay) (*tailcfg.DERPRegion, error) {
 	reg := &tailcfg.DERPRegion{}
-	for _, h := range relayHosts {
-		h = strings.TrimSpace(h)
+	for _, r := range relays {
+		h := strings.TrimSpace(r.Host)
 		if h == "" {
 			continue
 		}
-		if !strings.Contains(h, ".") {
-			// A bare word would be taken as a region-name substring to look up
-			// in Tailscale's DERP map, which is exactly the network call this
-			// whole path exists to avoid. Fail rather than silently phone home.
-			return nil, fmt.Errorf("transport: relay %q is not a hostname; "+
-				"catdrop requires a self-hosted relay", h)
+		// An IPv6 literal may come bracketed, as it would in a URL.
+		if ip, err := netip.ParseAddr(strings.TrimSuffix(strings.TrimPrefix(h, "["), "]")); err == nil {
+			h = ip.String()
+		} else if !strings.Contains(h, ".") || strings.Contains(h, ":") {
+			// A bare word would be taken as a region-name substring to look
+			// up in Tailscale's DERP map, which is exactly the network call
+			// this whole path exists to avoid. Fail rather than silently
+			// phone home. A colon is a port in the wrong place, which the
+			// DERP client would mangle rather than use.
+			return nil, fmt.Errorf("transport: relay %q is not a hostname or IP address "+
+				"(give a port separately); catdrop requires a self-hosted relay", r.Host)
 		}
-		reg.Nodes = append(reg.Nodes, &tailcfg.DERPNode{HostName: h})
+		if r.DERPPort < 0 || r.DERPPort > 65535 {
+			return nil, fmt.Errorf("transport: relay %s: DERP port %d is out of range", h, r.DERPPort)
+		}
+		if r.STUNPort < -1 || r.STUNPort > 65535 {
+			return nil, fmt.Errorf("transport: relay %s: STUN port %d is out of range "+
+				"(-1 turns STUN off)", h, r.STUNPort)
+		}
+		certName := ""
+		if r.CertPin != "" {
+			if b, err := hex.DecodeString(r.CertPin); err != nil || len(b) != sha256.Size {
+				return nil, fmt.Errorf("transport: relay %s: the certificate pin is not a SHA-256 in hex", h)
+			}
+			certName = "sha256-raw:" + strings.ToLower(r.CertPin)
+		}
+		reg.Nodes = append(reg.Nodes, &tailcfg.DERPNode{
+			HostName: h,
+			DERPPort: r.DERPPort,
+			STUNPort: r.STUNPort,
+			CertName: certName,
+		})
 	}
 	if len(reg.Nodes) == 0 {
 		return nil, errors.New("transport: at least one relay hostname is required")
@@ -131,8 +188,8 @@ type ListenOptions struct {
 	// disallowed client gets no reply at all -- not a rejection, not a RST,
 	// silence -- so it cannot even confirm a server exists.
 	//
-	// Leave it empty for a fresh invitation and call AllowOnly on first
-	// contact instead.
+	// Leave it empty for a fresh invitation and call AllowOnly once the
+	// recipients have made contact instead.
 	AllowedClients []PeerKey
 
 	// Verbose enables tailcat's own logging.
@@ -286,21 +343,35 @@ func (l *tcListener) Accept(ctx context.Context) (Conn, error) {
 	}
 }
 
-func (l *tcListener) AllowOnly(pk PeerKey) error {
-	k, err := nodeKeyOf(pk)
-	if err != nil {
-		return err
+func (l *tcListener) AllowOnly(pks ...PeerKey) error {
+	if len(pks) == 0 {
+		return errors.New("transport: AllowOnly needs at least one peer")
+	}
+	// Parse every key before adding any, so a bad one cannot leave the
+	// allowlist holding part of the set: a partial lock cannot be undone.
+	keys := make([]key.NodePublic, len(pks))
+	for i, pk := range pks {
+		k, err := nodeKeyOf(pk)
+		if err != nil {
+			return err
+		}
+		keys[i] = k
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.locked {
-		// Already restricted. Adding another key would widen the allowlist,
+		// Already restricted. Adding more keys would widen the allowlist,
 		// never narrow it, because there is no RemoveAllowedClient.
-		return errors.New("transport: server is already locked to a peer")
+		return errors.New("transport: server is already locked")
 	}
-	l.srv.AddAllowedClient(k)
+	ids := make([]string, len(keys))
+	for i, k := range keys {
+		l.srv.AddAllowedClient(k)
+		ids[i] = string(peerIDForKey(k))
+	}
 	l.locked = true
-	l.logf("locked to peer %s; further handshakes from anyone else are dropped silently", peerIDForKey(k))
+	l.logf("locked to %d peer(s) %s; further handshakes from anyone else are dropped silently",
+		len(ids), strings.Join(ids, ", "))
 	return nil
 }
 

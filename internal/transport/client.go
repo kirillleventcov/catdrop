@@ -72,7 +72,7 @@ func (id *ClientIdentity) UnmarshalText(b []byte) error { return id.priv.Unmarsh
 // allowlist requires for resume.
 //
 // It is the wrong key for an invitation whose sender admits only id's own
-// key, given in advance (catdropd --allow): that sender drops any other key
+// key, given in advance (catdrop send --allow): that sender drops any other key
 // silently.
 func (id *ClientIdentity) ForInvitation(t Token, secret []byte) (*ClientIdentity, error) {
 	priv := id.priv.Raw32()

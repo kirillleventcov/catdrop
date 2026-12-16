@@ -237,17 +237,20 @@ func (c *Client) fetchRun(ctx context.Context, f *wire.File, fi int, part *dropf
 	}
 }
 
-// Upload sends a local file to a server running in receive mode.
+// Upload sends a local file to a server running in receive mode, announced
+// as name: a slash-separated relative path such as "photos/a.jpg", which the
+// server files under its output directory. An empty name announces the
+// file's base name.
 //
 // Like Download, it returns ctx's error promptly once ctx is done, even while
 // a write is blocked. The server discards a partial upload.
-func (c *Client) Upload(ctx context.Context, path string) error {
+func (c *Client) Upload(ctx context.Context, path, name string) error {
 	stop := c.cancelOn(ctx)
 	defer stop()
-	return c.stopped(ctx, c.upload(ctx, path))
+	return c.stopped(ctx, c.upload(ctx, path, name))
 }
 
-func (c *Client) upload(ctx context.Context, path string) error {
+func (c *Client) upload(ctx context.Context, path, name string) error {
 	fh, err := os.Open(path)
 	if err != nil {
 		return fmt.Errorf("session: %w", err)
@@ -261,7 +264,12 @@ func (c *Client) upload(ctx context.Context, path string) error {
 	if !fi.Mode().IsRegular() {
 		return fmt.Errorf("session: %s is not a regular file", path)
 	}
-	name, err := dropfs.SafeName(fi.Name())
+	if name == "" {
+		name = fi.Name()
+	}
+	// The server sanitises the name too. Doing it here as well means a name
+	// it would refuse or rewrite fails, or shows, before any byte is sent.
+	name, err = dropfs.SafePath(name)
 	if err != nil {
 		return err
 	}
@@ -347,6 +355,19 @@ func (c *Client) report(name string, done, total uint64) {
 	if c.cfg.OnProgress != nil {
 		c.cfg.OnProgress(name, done, total)
 	}
+}
+
+// Done tells the server this client is finished: it has every file it came
+// for, verified, or has uploaded all it meant to. A sender waiting for its
+// recipients to have everything waits for this.
+//
+// Call it once, before Close. The server does not answer, and a failure to
+// say it costs only the sender some waiting, so callers may ignore the error.
+func (c *Client) Done() error {
+	if c.abandoned {
+		return errors.New("session: the stream was abandoned mid-request")
+	}
+	return c.w.WriteFrame(wire.TypeDone, nil)
 }
 
 // closeLinger bounds how long Close waits for the server to close its side.

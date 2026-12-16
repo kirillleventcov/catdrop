@@ -2,6 +2,10 @@
 
 A Cloudflare Worker that delivers invitations without being able to read them.
 
+Every [`catnode`](../deploy/node/README.md) runs a broker of its own, in
+memory, speaking the same API, so you need this Worker only if you want
+short links served from Cloudflare rather than from a node.
+
 The sender encrypts the invitation under a random key, posts the ciphertext
 here, and puts the key in the URL fragment. Browsers never transmit a fragment
 to a server, so the broker holds ciphertext and an opaque id, and holding both
@@ -40,8 +44,9 @@ bun run deploy
 Deploy this **before** the web app in `web/worker`, which binds to it by the
 name `catdrop-broker` and proxies `/api/*` to it. Invitation links put the page
 and the API on one origin (`<base>/i/<id>` and `<base>/api/i/<id>`), and
-`catdrop` assumes the same, so `--broker` is the web app's origin, not this
-Worker's own `workers.dev` hostname. A CLI-only deployment with no web app
+`catdrop` assumes the same, so `catdrop send --broker=...` (or
+`catdrop config set broker ...`) is the web app's origin, not this Worker's
+own `workers.dev` hostname. A CLI-only deployment with no web app
 can use this Worker's own origin directly.
 
 `RATE_LIMIT_SALT` is required. Without it the Worker **refuses all writes**
@@ -63,14 +68,14 @@ It does **not** stop Cloudflare's own edge logging, and nothing in a Worker can.
 By default the platform sees both parties' IP addresses.
 
 If that matters for your threat model, the broker is the wrong place to run it.
-Use direct invitations (`catdropd` without `--broker`), which involve no server at
+Use direct invitations (`catdrop send --broker=none`), which involve no broker at
 all.
 
 ## API
 
 | Method | Path | Behaviour |
 |--------|------|-----------|
-| POST | `/api/i` | Store ciphertext, return `{id, delete_token}`. Rejects over 4 KB. |
+| POST | `/api/i` | Store ciphertext (`{c, ttl, max_uses}`), return `{id, delete_token}`. Rejects over 4 KB. `max_uses` is 1 to 100; `ttl` is capped by `MAX_TTL_SECONDS`, a day unless set. |
 | GET | `/api/i/:id` | Atomically consume one use and return the ciphertext. Deletes at zero. |
 | DELETE | `/api/i/:id` | Cancel, authorised by `Authorization: Bearer <delete_token>`. |
 

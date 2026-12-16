@@ -33,9 +33,10 @@ const (
 	TypeHello    Type = 0x01 // uint8 version + 32-byte session secret + opaque peer identity
 	TypeManifest Type = 0x02 // empty
 	TypeGet      Type = 0x03 // uint32 fileIndex + uint64 offset + uint64 length
-	TypePutBegin Type = 0x04 // UTF-8 filename + uint64 size
+	TypePutBegin Type = 0x04 // UTF-8 relative path + uint64 size
 	TypePutData  Type = 0x05 // bytes
 	TypePutEnd   Type = 0x06 // empty
+	TypeDone     Type = 0x07 // empty: the client has all it came for, or has sent all it had
 )
 
 // Server -> client frame types.
@@ -61,6 +62,8 @@ func (t Type) String() string {
 		return "PUT_DATA"
 	case TypePutEnd:
 		return "PUT_END"
+	case TypeDone:
+		return "DONE"
 	case TypeOK:
 		return "OK"
 	case TypeErr:
@@ -285,7 +288,8 @@ func DecodeGet(p []byte) (Get, error) {
 
 // --- PUT_BEGIN ---
 
-// PutBegin announces an incoming file in receive mode.
+// PutBegin announces an incoming file in receive mode. Name is a relative,
+// slash-separated path such as "photos/a.jpg", or just a filename.
 type PutBegin struct {
 	Name string
 	Size uint64
@@ -305,7 +309,7 @@ func EncodePutBegin(pb PutBegin) []byte {
 //
 // The name is validated as UTF-8 here but is *not* sanitized as a path:
 // that is the receiving side's job, because only it knows the destination
-// directory. See dropfs.SafeName.
+// directory. See dropfs.SafePath.
 func DecodePutBegin(p []byte) (PutBegin, error) {
 	var pb PutBegin
 	if len(p) < 8 {

@@ -7,9 +7,9 @@
 /tailcat/
 
 # --- Built binaries ----------------------------------------------------------
-/catdropd
 /catdrop
 /cathop
+/catnode
 /catdropwasmbuild
 
 # --- Build output ------------------------------------------------------------
@@ -56,3 +56,7 @@ Thumbs.db
 
 # Local test relay (scripts/local-relay.sh): a self-signed cert and a region file.
 /.local-relay/
+
+# --- Local builds ------------------------------------------------------------
+/bin/
+/dist/

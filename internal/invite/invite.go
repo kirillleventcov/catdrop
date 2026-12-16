@@ -56,7 +56,7 @@ type Payload struct {
 	Hint string `json:"hint,omitempty"`
 
 	// Allowlisted is set when the sender admits only recipient keys it was
-	// given in advance (catdropd --allow). Such a recipient has to present
+	// given in advance (catdrop send --allow). Such a recipient has to present
 	// its own persistent key, not one derived for this invitation.
 	//
 	// It is optional, so an invitation without it still opens everywhere.
@@ -197,7 +197,8 @@ func URL(base, id string, k Key) (string, error) {
 func ParseURL(s string) (base, id string, k Key, err error) {
 	u, perr := url.Parse(s)
 	if perr != nil {
-		return "", "", k, fmt.Errorf("invite: bad URL: %w", perr)
+		// Not perr itself: it quotes the link, and the link holds the key.
+		return "", "", k, errors.New("invite: the link is not a valid address; copy it again, whole and on one line")
 	}
 	if u.Fragment == "" {
 		return "", "", k, errors.New("invite: link has no key fragment; " +

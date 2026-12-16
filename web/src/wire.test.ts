@@ -4,6 +4,7 @@ import {
   FrameReader,
   ProtocolError,
   T_DATA,
+  T_DONE,
   T_END,
   T_ERR,
   T_GET,
@@ -96,8 +97,8 @@ describe("golden vectors (shared with the Go implementation)", () => {
   });
 
   test("frame type tags match the wire format", () => {
-    expect([T_HELLO, T_MANIFEST, T_GET, T_PUT_BEGIN, T_PUT_DATA, T_PUT_END]).toEqual([
-      0x01, 0x02, 0x03, 0x04, 0x05, 0x06,
+    expect([T_HELLO, T_MANIFEST, T_GET, T_PUT_BEGIN, T_PUT_DATA, T_PUT_END, T_DONE]).toEqual([
+      0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
     ]);
     expect([T_OK, T_ERR, T_MANIFEST_RES, T_DATA, T_END]).toEqual([0x81, 0x82, 0x83, 0x84, 0x85]);
   });

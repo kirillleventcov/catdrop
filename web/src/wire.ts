@@ -17,6 +17,8 @@ export const T_GET = 0x03;
 export const T_PUT_BEGIN = 0x04;
 export const T_PUT_DATA = 0x05;
 export const T_PUT_END = 0x06;
+/** Empty: the client has all it came for, or has sent all it had. */
+export const T_DONE = 0x07;
 
 /** Server -> client frame types. */
 export const T_OK = 0x81;
@@ -44,6 +46,7 @@ export function frameName(t: number): string {
     [T_PUT_BEGIN]: "PUT_BEGIN",
     [T_PUT_DATA]: "PUT_DATA",
     [T_PUT_END]: "PUT_END",
+    [T_DONE]: "DONE",
     [T_OK]: "OK",
     [T_ERR]: "ERR",
     [T_MANIFEST_RES]: "MANIFEST_RES",

@@ -10,7 +10,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/kirillleventcov/catdrop/internal/dropfs"
@@ -47,40 +49,75 @@ type ServerConfig struct {
 	Sources []dropfs.Source
 
 	// OutDir is where received files are written. Required in receive mode.
+	// An upload named "photos/a.jpg" lands in OutDir/photos/a.jpg.
 	OutDir string
 
-	// Lock enables lock-after-first-contact: the first peer to present a
-	// valid secret is pinned, and every later handshake from anyone else is
-	// dropped at the transport.
-	Lock bool
+	// Recipients bounds how many peers the invitation serves.
+	//
+	// 0 means unlimited: nothing is bound, and the session secret is the
+	// only check. N >= 1 binds the invitation to the first N distinct peers
+	// to present a valid secret. A peer already admitted is always let back
+	// in, so a dropped transfer can resume; a new peer after the Nth is
+	// refused exactly as a wrong secret is. When the Nth arrives, every
+	// later handshake from anyone else is dropped at the transport, provided
+	// all N proved their identity; otherwise the limit is enforced here
+	// only.
+	Recipients int
 
 	// Logf receives operational messages.
 	Logf func(format string, args ...any)
 
-	// OnComplete, if non-nil, is called once after the whole manifest has
-	// been served (send mode) or fully received (receive mode).
-	OnComplete func()
+	// OnEvent, if non-nil, receives a ServerEvent for each peer admitted,
+	// each step of progress, each completion and each disconnect.
+	//
+	// It runs on the connection's own goroutine, never while the server
+	// holds its lock, and that connection's transfer waits for it to return,
+	// so it must not block for long. Events about one connection arrive in
+	// order; events about different connections may interleave.
+	OnEvent func(ServerEvent)
 }
 
 // Server serves one catdrop session.
 type Server struct {
 	cfg ServerConfig
 
+	// totalChunks is the number of chunks in the whole manifest, which a
+	// peer must be sent to be done.
+	totalChunks int
+
+	// placeMu serialises choosing a received file's final name and renaming
+	// it there, so two uploads of the same name on different connections
+	// cannot both pick the same free path and have one overwrite the other.
+	placeMu sync.Mutex
+
 	mu sync.Mutex
-	// pinned is the peer this session is bound to, once one has presented a
-	// valid secret.
-	pinned transport.PeerID
-	// pinAttempted records that the binding decision has already been made,
-	// so it is made exactly once even when there was nothing to pin to.
-	pinAttempted bool
+	// peers holds every peer admitted so far. When Recipients is set and the
+	// binding still stands, these are the peers the invitation is bound to.
+	peers map[transport.PeerID]*peerState
+	// keys are the verified transport identities of the bound peers, for
+	// the allowlist lock.
+	keys []transport.PeerKey
+	// unverified records that some bound peer has no verified identity, so
+	// the transport lock cannot cover every recipient and is never engaged.
+	unverified bool
+	// unbound records that the binding was abandoned, because a connection
+	// arrived that the transport could not identify.
+	unbound bool
 	// transportLocked records whether the allowlist lock actually engaged.
-	// When it did not, pinned is enforced here in the application instead,
-	// which is strictly weaker; see AllowOnly's fallback.
+	// When it did not, the binding is enforced here in the application
+	// instead, which is strictly weaker; see AllowOnly's fallback.
 	transportLocked bool
-	// served tracks which chunks have gone out, per file, for OnComplete.
-	served   []map[int]bool
-	done     bool
-	received map[string]bool
+}
+
+// peerState is what the server tracks about one admitted peer.
+type peerState struct {
+	// served records which chunks of each file this peer has been sent, in
+	// send mode, across all its connections.
+	served [][]bool
+	chunks int    // how many entries of served are set
+	bytes  uint64 // their total length
+	// done says PeerDone has been reported for this peer.
+	done bool
 }
 
 // NewServer validates cfg and returns a Server.
@@ -104,13 +141,15 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 			return nil, errors.New("session: OutDir is required in receive mode")
 		}
 	}
+	if cfg.Recipients < 0 {
+		return nil, errors.New("session: Recipients cannot be negative")
+	}
 	if cfg.Logf == nil {
 		cfg.Logf = func(string, ...any) {}
 	}
-	s := &Server{cfg: cfg, received: map[string]bool{}}
-	s.served = make([]map[int]bool, len(cfg.Manifest.Files))
-	for i := range s.served {
-		s.served[i] = map[int]bool{}
+	s := &Server{cfg: cfg, peers: map[transport.PeerID]*peerState{}}
+	for i := range cfg.Manifest.Files {
+		s.totalChunks += cfg.Manifest.Files[i].NumChunks()
 	}
 	return s, nil
 }
@@ -128,24 +167,39 @@ func (s *Server) Serve(ctx context.Context) error {
 		go func() {
 			defer c.Close()
 			if err := s.handle(ctx, c); err != nil && !isBenignClose(err) {
-				s.cfg.Logf("connection from %s ended: %v", c.PeerID(), err)
+				s.cfg.Logf("a connection ended early: %v", err)
 			}
 		}()
 	}
 }
 
+// isBenignClose reports whether err is a connection ending the way they do:
+// the client finished, or stopped part-way, which a reset is. Neither is
+// worth a line on the sender's screen.
 func isBenignClose(err error) bool {
-	return errors.Is(err, io.EOF) || errors.Is(err, os.ErrClosed) || errors.Is(err, context.Canceled)
+	return errors.Is(err, io.EOF) || errors.Is(err, os.ErrClosed) || errors.Is(err, context.Canceled) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) ||
+		strings.Contains(err.Error(), "connection reset by peer")
 }
 
 // handle runs one connection's conversation.
-func (s *Server) handle(ctx context.Context, c transport.Conn) error {
+func (s *Server) handle(ctx context.Context, c transport.Conn) (err error) {
 	r := wire.NewReader(c)
 	w := wire.NewWriter(c)
 
-	if err := s.doHello(r, w, c); err != nil {
+	first, err := s.doHello(r, w, c)
+	if err != nil {
 		return err
 	}
+	peer := c.PeerID()
+	if first {
+		s.emit(ServerEvent{Kind: PeerAdmitted, Peer: peer})
+	}
+	var received int
+	// How a connection ends says nothing of whether its client finished: one
+	// that gave up between two files closes exactly as one that has them
+	// all. Only DONE, below, says that.
+	defer func() { s.emit(ServerEvent{Kind: PeerGone, Peer: peer}) }()
 
 	for {
 		if ctx.Err() != nil {
@@ -169,12 +223,27 @@ func (s *Server) handle(ctx context.Context, c transport.Conn) error {
 			if err != nil {
 				return err
 			}
-			if err := s.serveGet(w, g); err != nil {
+			if err := s.serveGet(peer, w, g); err != nil {
 				return err
 			}
 		case wire.TypePutBegin, wire.TypePutData, wire.TypePutEnd:
-			if err := s.servePut(r, w, t, p); err != nil {
+			ok, err := s.servePut(peer, r, w, t, p)
+			if err != nil {
 				return err
+			}
+			if ok {
+				received++
+			}
+		case wire.TypeDone:
+			// The client's own word that it is finished. It is the only
+			// one who can know: what was written here may not have
+			// arrived, and what it already had was never sent. Lying
+			// costs nobody but the liar, whose invitation it is.
+			if len(p) != 0 {
+				return fmt.Errorf("%w: DONE carries no payload", wire.ErrProtocol)
+			}
+			if s.cfg.Manifest.Mode == wire.ModeSend || received > 0 {
+				s.done(peer)
 			}
 		case wire.TypeHello:
 			return fmt.Errorf("%w: duplicate HELLO", wire.ErrProtocol)
@@ -184,97 +253,148 @@ func (s *Server) handle(ctx context.Context, c transport.Conn) error {
 	}
 }
 
-// doHello runs the mandatory first exchange.
-func (s *Server) doHello(r *wire.Reader, w *wire.Writer, c transport.Conn) error {
+// emit delivers ev to OnEvent. It must never be called with s.mu held.
+func (s *Server) emit(ev ServerEvent) {
+	if s.cfg.OnEvent != nil {
+		s.cfg.OnEvent(ev)
+	}
+}
+
+// doHello runs the mandatory first exchange, and reports whether this is the
+// peer's first admission.
+func (s *Server) doHello(r *wire.Reader, w *wire.Writer, c transport.Conn) (first bool, err error) {
 	t, p, err := r.ReadFrame()
 	if err != nil {
-		return err
+		return false, err
 	}
 	if t != wire.TypeHello {
 		// Every other frame type is rejected until HELLO succeeds, and the
 		// connection closes rather than negotiating.
-		return fmt.Errorf("%w: first frame was %v, want HELLO", wire.ErrProtocol, t)
+		return false, fmt.Errorf("%w: first frame was %v, want HELLO", wire.ErrProtocol, t)
 	}
 	h, err := wire.DecodeHello(p)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	ok := h.Version == wire.Version &&
 		subtle.ConstantTimeCompare(h.Secret[:], s.cfg.Secret[:]) == 1
 	if ok {
-		ok = s.authorize(c, h)
+		ok, first = s.authorize(c, h)
 	}
 	if !ok {
+		// A peer turned away because the invitation is already bound gets
+		// exactly what a wrong secret gets, so it learns nothing about which.
 		time.Sleep(helloFailDelay)
 		writeErr(w, "unauthorized")
-		return errors.New("session: rejected HELLO")
+		return false, errors.New("session: rejected HELLO")
 	}
-	return w.WriteFrame(wire.TypeOK, nil)
+	return first, w.WriteFrame(wire.TypeOK, nil)
 }
 
-// authorize decides whether this peer may proceed and, on the first valid
-// HELLO, binds the session to it.
-func (s *Server) authorize(c transport.Conn, h wire.Hello) bool {
+// authorize decides whether this peer may proceed, binding the session to it
+// if the invitation still has room, and reports whether it is new.
+func (s *Server) authorize(c transport.Conn, h wire.Hello) (ok, first bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.pinAttempted {
-		if s.pinned == "" {
-			// Nothing was ever pinned, so the session secret is the only
-			// check there is. Content stays protected; the server's
-			// existence does not.
-			return true
-		}
-		// Already bound. When the transport lock engaged this is belt and
+	id := c.PeerID()
+	if _, ok := s.peers[id]; ok {
+		// Admitted before: a reconnect, or a resume after a dropped
+		// connection. When the transport lock engaged, nobody else could
+		// have got this far anyway.
+		return true, false
+	}
+	n := s.cfg.Recipients
+	if n == 0 || s.unbound {
+		// Nothing is bound, so the session secret is the only check there
+		// is. Content stays protected; the server's existence does not.
+		s.admitLocked(id)
+		return true, true
+	}
+	if len(s.peers) >= n {
+		// Bound and full. When the transport lock engaged this is belt and
 		// braces, because nobody else can even handshake. When it did not,
 		// this check is the only thing enforcing the binding.
-		return c.PeerID() == s.pinned
+		s.cfg.Logf("refusing %s: this invitation is already bound to %s", id, recipients(n))
+		return false, false
 	}
-	if !s.cfg.Lock {
-		return true
-	}
-
-	s.pinAttempted = true
-	s.pinned = c.PeerID()
-	if s.pinned == "" {
+	s.admitLocked(id)
+	if id == "" {
 		// The transport could not say who this is, so there is nothing to
 		// bind to and no amount of retrying will change that. Say so once,
 		// rather than silently re-deciding on every connection and leaving
 		// the invitation effectively unbound.
-		s.cfg.Logf("WARNING: the transport supplied no peer identity for this connection, " +
-			"so this invitation is NOT bound to one recipient. Anyone holding the " +
-			"invitation can use it until this process exits.")
-		return true
+		s.unbound = true
+		s.cfg.Logf("WARNING: the transport supplied no peer identity for this connection, "+
+			"so this invitation is NOT bound to %s. Anyone holding the "+
+			"invitation can use it until this process exits.", recipients(n))
+		return true, true
 	}
 
 	// Prefer the transport-level lock. It stops unauthorised peers at the
 	// handshake, before any WireGuard peer is configured, which also closes
 	// the memory-growth path: a rejected peer never enters the server's
-	// never-pruned peer map.
+	// never-pruned peer map. It needs every recipient's full identity.
 	pk, err := transport.PeerKeyFromRaw(h.PeerKey)
 	switch {
 	case err != nil || len(h.PeerKey) == 0:
-		s.cfg.Logf("WARNING: peer sent no usable identity; falling back to pinning %s "+
-			"in the application only. The invitation is still bound to one peer, but "+
-			"anyone holding the token can still complete the transport handshake and "+
-			"grow this process's peer map. --expire is the only bound on that.", s.pinned)
+		s.unverified = true
+		s.cfg.Logf("WARNING: peer %s sent no usable identity, so the transport lock "+
+			"cannot engage; it will be pinned in the application only", id)
 	case !c.VerifyPeerKey(pk):
 		// The claim did not recompute to the address the transport delivered
 		// from. Either a bug or a peer trying to have someone else pinned.
+		s.unverified = true
 		s.cfg.Logf("WARNING: peer %s claimed an identity that does not match its "+
-			"source address; ignoring the claim and pinning the address only", s.pinned)
+			"source address; ignoring the claim and pinning the address only", id)
 	default:
-		if err := s.cfg.Listener.AllowOnly(pk); err != nil {
-			s.cfg.Logf("WARNING: could not lock the transport allowlist (%v); "+
-				"falling back to pinning %s in the application only", err, s.pinned)
-		} else {
-			s.transportLocked = true
-			s.cfg.Logf("bound this invitation to the first client; " +
-				"further clients are dropped at the handshake")
+		s.keys = append(s.keys, pk)
+	}
+	if len(s.peers) == n {
+		s.lockLocked()
+	}
+	return true, true
+}
+
+// admitLocked records a newly admitted peer.
+func (s *Server) admitLocked(id transport.PeerID) {
+	ps := &peerState{}
+	if s.cfg.Manifest.Mode == wire.ModeSend {
+		ps.served = make([][]bool, len(s.cfg.Manifest.Files))
+		for i := range ps.served {
+			ps.served[i] = make([]bool, s.cfg.Manifest.Files[i].NumChunks())
 		}
 	}
-	return true
+	s.peers[id] = ps
+}
+
+// lockLocked engages the transport lock once the last recipient is in, or
+// says why it cannot.
+func (s *Server) lockLocked() {
+	n := s.cfg.Recipients
+	if s.unverified {
+		s.cfg.Logf("WARNING: falling back to pinning %s in the application only. "+
+			"The invitation is still bound, but anyone holding the token can "+
+			"still complete the transport handshake and grow this process's peer map. "+
+			"--expire is the only bound on that.", recipients(n))
+		return
+	}
+	if err := s.cfg.Listener.AllowOnly(s.keys...); err != nil {
+		s.cfg.Logf("WARNING: could not lock the transport allowlist (%v); "+
+			"falling back to pinning %s in the application only", err, recipients(n))
+		return
+	}
+	s.transportLocked = true
+	s.cfg.Logf("this invitation now belongs to %s; anyone else who tries it is turned away", recipients(n))
+}
+
+// recipients phrases a recipient limit for log lines.
+func recipients(n int) string {
+	if n == 1 {
+		return "the first person to open it"
+	}
+	return fmt.Sprintf("the first %d people to open it", n)
 }
 
 func writeErr(w *wire.Writer, msg string) error {
@@ -287,7 +407,7 @@ func writeErr(w *wire.Writer, msg string) error {
 // DATA frame per chunk in order. That is what lets the client verify each
 // chunk against the manifest as it arrives instead of buffering the whole
 // range.
-func (s *Server) serveGet(w *wire.Writer, g wire.Get) error {
+func (s *Server) serveGet(peer transport.PeerID, w *wire.Writer, g wire.Get) error {
 	if s.cfg.Manifest.Mode != wire.ModeSend {
 		return writeErr(w, "this session does not offer files")
 	}
@@ -327,34 +447,62 @@ func (s *Server) serveGet(w *wire.Writer, g wire.Get) error {
 		if err := w.WriteFrame(wire.TypeData, buf[:n]); err != nil {
 			return err
 		}
-		s.markServed(int(g.FileIndex), f, off, n)
+		s.markServed(peer, int(g.FileIndex), f, off, n)
 		off += n
 		remaining -= n
 	}
 	return w.WriteFrame(wire.TypeEnd, nil)
 }
 
-// markServed records that a byte range went out, and fires OnComplete once
-// every chunk of every file has.
-func (s *Server) markServed(fi int, f *wire.File, off, n uint64) {
+// done reports peer finished, once.
+func (s *Server) done(peer transport.PeerID) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.done {
+	ps := s.peers[peer]
+	if ps == nil || ps.done {
+		s.mu.Unlock()
 		return
 	}
-	first := int(off / f.ChunkSize)
-	last := int((off + n - 1) / f.ChunkSize)
-	for i := first; i <= last; i++ {
-		s.served[fi][i] = true
+	ps.done = true
+	ev := ServerEvent{Kind: PeerDone, Peer: peer, Done: ps.bytes, Total: s.cfg.Manifest.TotalSize}
+	s.mu.Unlock()
+	s.emit(ev)
+}
+
+// markServed records that a DATA frame of n bytes at off went out to peer,
+// and reports progress. f nil records nothing.
+//
+// It does not report the peer done. That a chunk was written here says
+// nothing of whether it arrived; the peer says so itself, with DONE.
+//
+// Only a frame covering a whole chunk counts. Frames never cross a chunk
+// boundary, so a chunk is covered exactly when one frame starts at its start
+// and is its full length; a peer asking for one byte of each chunk does not
+// get to look finished.
+func (s *Server) markServed(peer transport.PeerID, fi int, f *wire.File, off, n uint64) {
+	if s.cfg.Manifest.Mode != wire.ModeSend {
+		return
 	}
-	for i := range s.cfg.Manifest.Files {
-		if len(s.served[i]) < s.cfg.Manifest.Files[i].NumChunks() {
-			return
+	s.mu.Lock()
+	ps := s.peers[peer]
+	if ps == nil {
+		s.mu.Unlock()
+		return
+	}
+	progressed := false
+	if f != nil {
+		i := int(off / f.ChunkSize)
+		if start, length := f.ChunkRange(i); start == off && length == n && !ps.served[fi][i] {
+			ps.served[fi][i] = true
+			ps.chunks++
+			ps.bytes += n
+			progressed = true
 		}
 	}
-	s.done = true
-	if s.cfg.OnComplete != nil {
-		go s.cfg.OnComplete()
+	progress := ServerEvent{Kind: PeerProgress, Peer: peer, Done: ps.bytes, Total: s.cfg.Manifest.TotalSize}
+	s.mu.Unlock()
+
+	if progressed {
+		s.emit(progress)
 	}
 }
 

@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 #
-# Run a DERP relay on this machine so catdrop can be tested end to end without
-# a VPS, a hostname or a Let's Encrypt certificate.
+# Run a bare DERP relay on this machine so catdrop can be tested end to end
+# without a VPS, a hostname or a Let's Encrypt certificate.
+#
+# 'make dev-node' (catnode --dev) is the easier way now: the same relay with a
+# broker for short links and a hop added, and no openssl or derper needed.
+# This script remains for testing against derper itself.
 #
 # It builds the pinned derper, mints a self-signed certificate, starts the
 # relay on 127.0.0.1:3340 (DERP over HTTPS) and 127.0.0.1:3478 (STUN), and
 # writes a region file whose node entry pins the certificate by hash. Native
-# peers (catdropd, catdrop) trust that pin; a browser does not read it, so for
+# peers (catdrop send, catdrop get) trust that pin; a browser does not read it, so for
 # the browser client you must accept the certificate once by opening
 # https://127.0.0.1:3340 in that browser first.
 #
@@ -16,8 +20,8 @@
 #                                     # (default .local-relay)
 #
 # Then, in other terminals:
-#   catdropd --relay-region=@.local-relay/region.json --once <file>
-#   catdrop get '<invitation printed by catdropd>'
+#   catdrop send --relay-region=@.local-relay/region.json --broker=none <file>
+#   catdrop get '<invitation printed by catdrop send>'
 #
 set -euo pipefail
 
@@ -59,7 +63,10 @@ JSON
 cat >&2 <<MSG
 ==> Relay region written to $DIR/region.json
 
-    catdropd --relay-region=@$DIR/region.json --once <file>
+    catdrop send --relay-region=@$DIR/region.json --broker=none <file>
+    catdrop get '<the catdrop1_... invitation it prints>'
+
+(catnode --dev, or 'make dev-node', is the easier way: it adds short links and a hop.)
 
 Starting derper on https://127.0.0.1:3340 (DERP) and 127.0.0.1:3478/udp (STUN). Ctrl-C stops it.
 MSG

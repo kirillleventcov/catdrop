@@ -31,7 +31,7 @@ func TestAddrDerivationAssertionCatchesDrift(t *testing.T) {
 
 	err := assertAddrDerivation(pub, wrong)
 	if err == nil {
-		t.Fatal("a changed derivation was accepted; catdropd would publish a token it cannot enforce")
+		t.Fatal("a changed derivation was accepted; catdrop send would publish a token it cannot enforce")
 	}
 	if !errors.Is(err, errAddrDerivationChanged) {
 		t.Errorf("got %v, want errAddrDerivationChanged", err)

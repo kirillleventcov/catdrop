@@ -133,7 +133,7 @@ func TestUploadReturnsWhenCancelledDuringStall(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	result := make(chan error, 1)
-	go func() { result <- sc.Upload(ctx, path) }()
+	go func() { result <- sc.Upload(ctx, path, "") }()
 
 	time.Sleep(100 * time.Millisecond)
 	cancel()

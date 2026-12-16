@@ -45,7 +45,7 @@ func TestCancelUnblocksStalledDownload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m, _, err := dropfs.BuildManifest([]string{src})
+	m, _, err := dropfs.BuildManifest([]string{src}, dropfs.BuildOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

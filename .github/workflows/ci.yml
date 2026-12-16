@@ -1,0 +1,50 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      # Includes the end-to-end tests, which run real transfers through a
+      # relay started inside the test.
+      - run: go test ./...
+
+  cross-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      # Every release platform, and the browser client, must keep building.
+      - run: make dist
+      # The node's image copies in only the packages it is built from, so a
+      # new dependency has to be added to its Dockerfile too.
+      - run: docker build -f deploy/node/Dockerfile -t catnode .
+      - run: GOOS=js GOARCH=wasm go build -tags "$(go run ./cmd/catdropwasmbuild -print-tags)" -o /dev/null ./wasm
+
+  js:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile && bun test
+        working-directory: worker
+      - run: bun install --frozen-lockfile && bun test && bun run typecheck
+        working-directory: web

@@ -26,6 +26,7 @@ var (
 	flagCert    = flag.String("cert", "", "TLS certificate chain for this hop's hostname, PEM (required); the one a DERP relay on this machine uses will do")
 	flagKey     = flag.String("key", "", "private key for --cert, PEM (required)")
 	flagAllow   = flag.String("allow", "", "comma-separated host[:port] list of the hops and relays this hop may extend to (required); the port defaults to 443")
+	flagPrivate = flag.Bool("allow-private", false, "let the hop extend to loopback and private addresses, for testing on one machine; without it a listed name that resolves to one is refused")
 	flagVerbose = flag.Bool("verbose", false, "log both neighbours of every connection; this writes the IP address of whoever connects")
 )
 
@@ -91,9 +92,10 @@ func run() error {
 
 	logf("listening on %s; extending only to %s", ln.Addr(), strings.Join(allow, ", "))
 	s := &hop.Server{
-		TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}},
-		Allow:     allow,
-		Log:       logEvent,
+		TLSConfig:    &tls.Config{Certificates: []tls.Certificate{cert}},
+		Allow:        allow,
+		Log:          logEvent,
+		AllowPrivate: *flagPrivate,
 	}
 	err = s.Serve(ln)
 	select {

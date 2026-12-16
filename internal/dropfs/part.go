@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/kirillleventcov/catdrop/internal/wire"
 	"lukechampine.com/blake3"
@@ -68,28 +69,34 @@ func manifestDigest(f *wire.File) string {
 // OpenPart opens (or creates) the partial download of f inside dir, and
 // reports which chunks are already present and verified.
 //
+// f.Name may be a nested path such as "photos/2024/a.jpg". The directories it
+// names are created under dir, and the .part file and its sidecar sit beside
+// where the finished file will land, so a half-finished tree looks like the
+// tree it is becoming.
+//
 // Resume works within one sender session, not across sender restarts: with
 // ephemeral keys the token dies with the sender process, so a later run is
 // unreachable with the old invitation even though the .part file survives.
 func OpenPart(dir string, f *wire.File) (*Part, error) {
-	name, err := SafeName(f.Name)
+	name, err := SafePath(f.Name)
+	if err != nil {
+		return nil, err
+	}
+	dest, err := MkdirParents(dir, name)
 	if err != nil {
 		return nil, err
 	}
 	p := &Part{
 		dir:      dir,
 		name:     name,
-		partPath: filepath.Join(dir, name+PartSuffix),
-		statPath: filepath.Join(dir, name+StateSuffix),
+		partPath: dest + PartSuffix,
+		statPath: dest + StateSuffix,
 		file:     f,
 		digest:   manifestDigest(f),
 		have:     make([]bool, f.NumChunks()),
 	}
 
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, fmt.Errorf("dropfs: %w", err)
-	}
-	fh, err := os.OpenFile(p.partPath, os.O_RDWR|os.O_CREATE, 0o600)
+	fh, err := openOwn(p.partPath, os.O_RDWR|os.O_CREATE)
 	if err != nil {
 		return nil, fmt.Errorf("dropfs: %w", err)
 	}
@@ -262,7 +269,29 @@ func (p *Part) saveState() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(p.statPath, b, 0o600)
+	fh, err := openOwn(p.statPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
+	if err != nil {
+		return err
+	}
+	_, err = fh.Write(b)
+	if cerr := fh.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
+
+// openOwn opens one of a download's own working files, refusing a symbolic
+// link in its place.
+//
+// The names of these files follow from the name of the file being received,
+// which the sender chose. In a folder someone else can write to, a link left
+// under such a name would otherwise have the download written through it,
+// into whatever it points at.
+func openOwn(path string, flag int) (*os.File, error) {
+	if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("%s is a symbolic link; refusing to write through it", path)
+	}
+	return os.OpenFile(path, flag|oNoFollow, 0o600)
 }
 
 // Sync flushes file data and the sidecar, so an interrupted transfer resumes
@@ -330,22 +359,95 @@ func (p *Part) Close() error {
 }
 
 // UniquePath returns dir/name, or dir/name (2), dir/name (3)... if taken.
+// name is a slash-separated relative path as SafePath returns it, and only
+// its final component is varied: an existing directory on the way is reused,
+// so a tree sent twice merges rather than forking into "photos (2)".
 //
 // Never overwriting an existing file is deliberate: the name comes from the
 // peer, and a transfer should not be able to replace something the recipient
-// already had.
+// already had. Anything already at the path counts as taken, including a
+// symlink that points nowhere, because renaming onto it would replace it.
 func UniquePath(dir, name string) (string, error) {
-	base := filepath.Join(dir, name)
-	if _, err := os.Stat(base); errors.Is(err, os.ErrNotExist) {
+	base, err := within(dir, name)
+	if err != nil {
+		return "", err
+	}
+	if !exists(base) {
 		return base, nil
 	}
-	ext := filepath.Ext(name)
-	stem := name[:len(name)-len(ext)]
+	parent, file := filepath.Split(base)
+	ext := filepath.Ext(file)
+	stem := file[:len(file)-len(ext)]
 	for i := 2; i < 1000; i++ {
-		p := filepath.Join(dir, fmt.Sprintf("%s (%d)%s", stem, i, ext))
-		if _, err := os.Stat(p); errors.Is(err, os.ErrNotExist) {
+		p := filepath.Join(parent, fmt.Sprintf("%s (%d)%s", stem, i, ext))
+		if !exists(p) {
 			return p, nil
 		}
 	}
-	return "", fmt.Errorf("dropfs: too many files named like %q in %s", name, dir)
+	return "", fmt.Errorf("dropfs: too many files named like %q in %s", file, parent)
+}
+
+func exists(p string) bool {
+	_, err := os.Lstat(p)
+	return !errors.Is(err, os.ErrNotExist)
+}
+
+// MkdirParents returns where name lands under dir, creating dir and every
+// directory between them (0o700) but not the file itself. name is a
+// slash-separated relative path as SafePath returns it.
+//
+// Each directory on the way must be a real directory. A symlink is refused
+// rather than followed: the sender chooses the names, so following one would
+// let it aim a write at wherever any link already in the recipient's
+// directory happens to point. dir itself may be a symlink; that is the
+// recipient's own choice.
+func MkdirParents(dir, name string) (string, error) {
+	dest, err := within(dir, name)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", fmt.Errorf("dropfs: %w", err)
+	}
+	cur := dir
+	parts := strings.Split(name, "/")
+	for _, c := range parts[:len(parts)-1] {
+		cur = filepath.Join(cur, c)
+		switch err := os.Mkdir(cur, 0o700); {
+		case err == nil:
+		case errors.Is(err, os.ErrExist):
+			// Lstat, not Stat: a symlink to a directory must not pass.
+			fi, err := os.Lstat(cur)
+			if err != nil {
+				return "", fmt.Errorf("dropfs: %w", err)
+			}
+			if !fi.IsDir() {
+				return "", fmt.Errorf("dropfs: cannot create %q: %s is in the way and is not a directory", name, cur)
+			}
+		default:
+			return "", fmt.Errorf("dropfs: %w", err)
+		}
+	}
+	return dest, nil
+}
+
+// within joins dir and a SafePath-clean name, and checks the result is still
+// inside dir.
+//
+// SafePath already guarantees that, so this is defence in depth: the one
+// check that holds even if a caller passes a name that never went through
+// SafePath, or SafePath has a bug.
+func within(dir, name string) (string, error) {
+	if clean, err := SafePath(name); err != nil {
+		return "", err
+	} else if clean != name {
+		return "", fmt.Errorf("dropfs: %q is not a clean relative path", name)
+	}
+	p := filepath.Join(dir, filepath.FromSlash(name))
+	rel, err := filepath.Rel(dir, p)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) ||
+		filepath.IsAbs(rel) {
+		return "", fmt.Errorf("dropfs: %q would land outside %s", name, dir)
+	}
+	return p, nil
 }

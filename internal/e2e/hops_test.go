@@ -99,7 +99,7 @@ func TestHopsSeeOnlyNeighbours(t *testing.T) {
 	b2 := hoptest.Start(t, ca, "b2.test", relay, loopback)
 	b1 := hoptest.Start(t, ca, "b1.test", b2.Target, loopback)
 
-	// The sender reaches a1 with the local resolver, as catdropd does.
+	// The sender reaches a1 with the local resolver, as catdrop send does.
 	sender := &hoptest.Recorder{}
 	chain := &hop.Chain{Hops: []string{a1.Target, a2.Target}, Dial: sender.DialContext, RootCAs: ca.Pool()}
 	if err := transport.EnableRelayOnly(); err != nil {
@@ -110,11 +110,11 @@ func TestHopsSeeOnlyNeighbours(t *testing.T) {
 	}
 
 	p := randFile(t, t.TempDir(), "f.bin", wire.ChunkSize*2+4096)
-	m, srcs, err := dropfs.BuildManifest([]string{p})
+	m, srcs, err := dropfs.BuildManifest([]string{p}, dropfs.BuildOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := startServer(t, region, session.ServerConfig{Manifest: m, Sources: srcs, Lock: true})
+	h := startServer(t, region, session.ServerConfig{Manifest: m, Sources: srcs, Recipients: 1})
 
 	id := transport.NewClientIdentity()
 	tap.watch(t, id)
@@ -249,7 +249,7 @@ func runHopsRecipient(t *testing.T, raw string) {
 }
 
 // probeLikeShippedBinaries stops netcheck from probing for captive portals,
-// which catdrop and catdropd never do.
+// which catdrop never does.
 //
 // This test binary links Tailscale's captive-portal detection, through
 // tstest/integration, and the commands do not ("go list -deps ./cmd/catdrop"

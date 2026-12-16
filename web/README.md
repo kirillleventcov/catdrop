@@ -3,6 +3,10 @@
 React plus tailcat compiled to WebAssembly. A recipient opens the invitation
 link and downloads without installing anything.
 
+There are two ways to serve it: from a [`catnode`](../deploy/node/README.md)
+with `--web-dir=web/public`, which needs nothing but the build below, or as a
+Cloudflare Worker, described under Deploying.
+
 ## Building
 
 ```sh
@@ -31,7 +35,7 @@ page cannot decompress the binary itself — `WebAssembly.instantiateStreaming`
 needs the browser to do it. Getting this right is the difference between a
 5.1 MiB and a 25.5 MiB first load.
 
-## Deploying
+## Deploying to Cloudflare
 
 The page and the broker must share an origin. An invitation link is
 `<base>/i/<id>#<key>`, and both this page and `catdrop` derive the broker's
@@ -50,7 +54,9 @@ bun run upload      # main.wasm and its compressed variants
 bun run deploy
 ```
 
-Then point senders at the page's origin: `catdropd --broker=https://catdrop.example`.
+Then point senders at the page's origin:
+`catdrop config set broker https://catdrop.example`, or
+`catdrop send --broker=https://catdrop.example` per transfer.
 
 `public/.assetsignore` keeps `main.wasm` and its compressed variants out of
 the static asset upload. Without it the deploy fails outright, because the
@@ -60,12 +66,15 @@ described above.
 ## What the browser can and cannot do
 
 **Relay-only.** The wasm build has no UDP and no WebRTC, so it cannot hole
-punch. Every byte crosses your relay twice, and throughput is bounded by the
-relay rather than by the two endpoints' links.
+punch. Every byte crosses the relay twice, and throughput is bounded by the
+relay rather than by the two endpoints' links. It cannot use hops either, so
+the relay, and the server the page came from, see the recipient's address.
 
-**It still learns the sender's IP.** The sender advertises its addresses to
-every peer over the relay, unprompted. The browser cannot act on them but does
-receive them. Relay-only transport is not IP hiding.
+**It still learns the sender's IP, unless the sender was private.** By
+default the sender advertises its addresses to every peer over the relay,
+unprompted. The browser cannot act on them but does receive them, so a
+browser recipient does not mean the sender's address is hidden. Only the
+sender's `--private` (or `--relay-only`) stops it.
 
 **Streaming to disk on Chromium only.** Where `showSaveFilePicker` exists,
 chunks are written straight to disk as they arrive and the write's backpressure
@@ -89,12 +98,17 @@ handle across the reconnect. This works while the page stays open and the
 sender is still running. It does not survive a reload: the browser has no
 `.part` file to re-verify the way `catdrop` does. The resolved invitation is
 kept in `sessionStorage` for the tab's lifetime, so an accidental reload does
-not turn a single-use invitation into "gone", but the transfer itself starts
-over.
+not turn a used-up link into "gone", but the transfer itself starts over.
 
-**Receiving from the browser.** When the sender runs `catdropd --receive`, the
-page shows a file picker instead of a download button and uploads each chosen
-file over the same tunnel.
+**Saying it has finished.** Once every file is saved and checked, or every
+chosen file uploaded, the page sends a DONE frame. That is what tells the
+sender this recipient has finished, so a sender serving one person stops
+then, and the page's "done" message says the link stops working when the
+sender's catdrop stops.
+
+**Uploading from the browser.** When the invitation comes from
+`catdrop inbox`, the page shows a file picker instead of a download button and
+uploads each chosen file over the same tunnel.
 
 **Several files, one gesture.** The file pickers need a user gesture, and the
 first picker spends it, so every destination is chosen before any byte is

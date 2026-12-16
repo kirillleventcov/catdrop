@@ -9,6 +9,7 @@ import {
   CHUNK_SIZE,
   FrameReader,
   T_DATA,
+  T_DONE,
   T_END,
   T_ERR,
   T_GET,
@@ -219,6 +220,22 @@ export class Session {
     const f = await this.expect();
     if (f.type === T_ERR) throw new Error(`The sender rejected the upload: ${decodeErr(f.payload)}`);
     if (f.type !== T_OK) throw new Error(`Unexpected reply to PUT_END: ${frameName(f.type)}`);
+  }
+
+  /**
+   * done tells the sender this side is finished: it has every file, checked,
+   * or has uploaded all it meant to. A sender waiting for its recipients
+   * waits for this, and has no other way to know. Mirrors internal/session's
+   * Client.Done. The sender does not answer, and a failure here costs it
+   * only some waiting, so errors are swallowed.
+   */
+  async done(): Promise<void> {
+    if (this.closed) return;
+    try {
+      await writeFrame(this.stream, T_DONE);
+    } catch {
+      /* the stream is gone; there is nobody left to tell */
+    }
   }
 
   /**

@@ -169,7 +169,10 @@ func recordLookups(t *testing.T, answers map[string]netip.Addr) *lookupRecorder 
 
 	// A recorder that misses lookups would pass every check, so prove it
 	// sees one first.
-	net.DefaultResolver.LookupHost(context.Background(), lookupProbe)
+	// The trailing dot makes the name absolute. Without it, a machine with a
+	// DNS search domain retries the probe under that domain when it does not
+	// resolve, and those retries would be recorded as lookups of other names.
+	net.DefaultResolver.LookupHost(context.Background(), lookupProbe+".")
 	if !slices.Contains(rec.names(), lookupProbe) {
 		t.Fatalf("the recorder did not see a lookup of %s; lookups bypass it", lookupProbe)
 	}

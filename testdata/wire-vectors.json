@@ -11,6 +11,12 @@
   ],
   "frames": [
     {
+      "name": "DONE, empty payload",
+      "type": 7,
+      "payload_hex": "",
+      "frame_hex": "0700000000"
+    },
+    {
       "name": "OK, empty payload",
       "type": 129,
       "payload_hex": "",
@@ -79,6 +85,12 @@
       "filename": "réport.pdf",
       "size": 0,
       "payload_hex": "72c3a9706f72742e7064660000000000000000"
+    },
+    {
+      "name": "nested relative path, size 1 MiB + 1",
+      "filename": "photos/2024/a.jpg",
+      "size": 1048577,
+      "payload_hex": "70686f746f732f323032342f612e6a70670000000000100001"
     }
   ]
 }

@@ -33,6 +33,10 @@ type Manifest struct {
 
 // File is one entry in a Manifest.
 type File struct {
+	// Name is a relative, slash-separated path: "a.jpg", or "photos/a.jpg"
+	// for a file sent as part of a directory. It is the peer's claim and is
+	// not a safe path until the receiving side has run it through
+	// dropfs.SafePath.
 	Name      string `json:"name"`
 	Size      uint64 `json:"size"`
 	ChunkSize uint64 `json:"chunk_size"`

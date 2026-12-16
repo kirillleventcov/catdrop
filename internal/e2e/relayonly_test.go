@@ -143,11 +143,11 @@ func transferThroughTap(t *testing.T, region []byte, tap *relayTap) (int, func()
 	if err != nil {
 		t.Fatal(err)
 	}
-	m, srcs, err := dropfs.BuildManifest([]string{p})
+	m, srcs, err := dropfs.BuildManifest([]string{p}, dropfs.BuildOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := startServer(t, region, session.ServerConfig{Manifest: m, Sources: srcs, Lock: true})
+	h := startServer(t, region, session.ServerConfig{Manifest: m, Sources: srcs, Recipients: 1})
 
 	id := transport.NewClientIdentity()
 	tap.watch(t, id)

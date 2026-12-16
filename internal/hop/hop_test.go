@@ -316,8 +316,11 @@ func TestChainVerifiesHops(t *testing.T) {
 
 	// Trusting the system's roots instead of the test CA.
 	chain := &hop.Chain{Hops: []string{h.Target}, Dial: resolve}
-	var uerr x509.UnknownAuthorityError
-	if _, err := chain.DialContext(context.Background(), "tcp", named(t, "echo.test", echo.addr)); !errors.As(err, &uerr) {
+	// Which x509 error says so depends on who verifies: Go's own verifier
+	// reports an unknown authority, macOS's reports an untrusted certificate.
+	// Either way the handshake fails verification.
+	var verr *tls.CertificateVerificationError
+	if _, err := chain.DialContext(context.Background(), "tcp", named(t, "echo.test", echo.addr)); !errors.As(err, &verr) {
 		t.Errorf("a hop with an unknown CA: got %v", err)
 	}
 	// Reaching the hop under a name its certificate does not carry.

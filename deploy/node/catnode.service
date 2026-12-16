@@ -1,0 +1,57 @@
+[Unit]
+Description=catnode: catdrop relay, hop and invitation broker
+Documentation=https://github.com/kirillleventcov/catdrop/tree/main/deploy/node
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# Replace @HOSTNAME@, @ACME_EMAIL@ and @OPERATOR@ (see README.md), or use
+# --cert/--key instead of --acme-email if a certificate is managed elsewhere;
+# catnode rereads those files when they change.
+#
+# There is deliberately no client verification, as with deploy/derper: the
+# relay forwards only ciphertext it cannot read, to peers that hold a token.
+# What an open relay costs is bandwidth.
+ExecStart=/usr/local/bin/catnode \
+  --data-dir=/var/lib/catnode \
+  --hostname=@HOSTNAME@ \
+  --acme-email=@ACME_EMAIL@ \
+  --operator=@OPERATOR@
+# With the browser app as well, add: --web-dir=/var/lib/catnode-web
+# (a copy of web/public after 'bun run build', readable by the catnode user).
+
+User=catnode
+Group=catnode
+Restart=always
+RestartSec=5
+
+# Binding 443 and 80 without running as root.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+
+StateDirectory=catnode
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/catnode
+
+# Every relay client holds a connection open.
+LimitNOFILE=65536
+
+# The node handles traffic from anyone, so give it as little of the host as
+# it can run with.
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ReadWritePaths=/var/lib/catnode
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

@@ -145,6 +145,7 @@ export function App() {
         setSaved(m.files.filter((_, j) => t.finished[j]).map((x) => x.name));
         void f;
       }
+      await s.done();
       setPhase("done");
       await s.close();
     },
@@ -160,6 +161,7 @@ export function App() {
         t.uploaded[i] = true;
         setSaved(t.uploads.filter((_, j) => t.uploaded[j]).map((x) => x.name));
       }
+      await s.done();
       setPhase("done");
       await s.close();
     },
@@ -264,9 +266,9 @@ export function App() {
                 {transfer.current ? "Reconnect and continue" : "Try again"}
               </button>
               <p className="muted small">
-                Retry here rather than reloading. A brokered invitation is consumed when it
-                is opened, so a reloaded page may not be able to fetch it again. Retrying
-                works only while the sender is still running.
+                Retry here rather than reloading. Opening a short link uses it up, so a
+                reloaded page may not be able to open it again. Retrying works only while
+                the sender is still running.
               </p>
             </>
           )}
@@ -284,8 +286,8 @@ export function App() {
             </p>
           )}
           <p>
-            Nothing is transferred until you connect. Connecting opens a direct, encrypted
-            tunnel to the sender's computer.
+            Nothing is transferred until you connect. Connecting opens an encrypted tunnel
+            to the sender's computer, through a relay that cannot read what it carries.
           </p>
           <button onClick={connect}>Connect to the sender</button>
           <FirstLoadNote />
@@ -314,7 +316,8 @@ export function App() {
             ))}
           </ul>
           <p className="muted">
-            {manifest.files.length} file(s), {humanBytes(manifest.total_size)} total
+            {manifest.files.length} {manifest.files.length === 1 ? "file" : "files"},{" "}
+            {humanBytes(manifest.total_size)} in all
           </p>
 
           {phase === "offered" && manifest.files.length > 0 && (
@@ -355,7 +358,10 @@ export function App() {
                 </ul>
               )}
               <button onClick={upload} disabled={picked.length === 0}>
-                Send {picked.length > 0 ? `${picked.length} file(s)` : "files"}
+                Send{" "}
+                {picked.length === 0
+                  ? "files"
+                  : `${picked.length} ${picked.length === 1 ? "file" : "files"}`}
               </button>
             </>
           )}
@@ -375,8 +381,8 @@ export function App() {
           </ul>
           <p className="muted">
             {isReceive
-              ? "The sender has your files. They can now close catdrop, and this link stops working when they do."
-              : "The sender can now close catdrop. Once they do, this link stops working."}
+              ? "The sender has your files. This link stops working when their catdrop stops."
+              : "You have everything. This link stops working when the sender's catdrop stops."}
           </p>
         </section>
       )}
@@ -500,20 +506,20 @@ function ThreatModel() {
           holds it, the relay only ever sees ciphertext, and nothing is stored at rest.
         </li>
         <li>
-          <strong>Not hidden — the sender's IP address.</strong> The sender's computer
-          advertises its network addresses to whoever connects. Relay-only transport does
-          not change this. If you need to hide your network identity, use Tor and OnionShare
-          instead; this is the wrong tool.
+          <strong>Not hidden: IP addresses.</strong> The relay and the site serving this
+          page see yours. Unless the sender chose a private transfer, their computer tells
+          whoever connects its network addresses too. To hide who you are from a
+          determined adversary, use OnionShare over Tor instead; this is the wrong tool.
         </li>
         <li>
-          <strong>Not hidden — that a transfer happened.</strong> The relay operator sees
-          addresses, sizes and timing. There is no padding and no cover traffic.
+          <strong>Not hidden: that a transfer happened.</strong> The relay operator sees
+          sizes and timing. There is no padding and no cover traffic.
         </li>
         <li>
-          <strong>A used link is not a revoked link.</strong> Opening an invitation removes
-          it from the broker so nobody else can open it. It does not take away access from
-          anyone who already opened it. The transfer stops working when the sender closes
-          catdrop — that, and nothing else, is what ends it.
+          <strong>A used link is not a revoked link.</strong> A link for a set number of
+          people stops opening once that many have opened it; a link for anyone never does.
+          Neither takes access away from anyone who already opened it. The transfer stops
+          working when the sender's catdrop stops, and nothing else ends it.
         </li>
       </ul>
     </footer>

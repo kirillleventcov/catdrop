@@ -69,6 +69,10 @@ func (c *Chain) DialContext(ctx context.Context, network, addr string) (net.Conn
 			base.Close()
 			if ctx.Err() != nil {
 				err = ctx.Err()
+			} else if d, ok := ctx.Deadline(); ok && !time.Now().Before(d) {
+				// base's deadline is ctx's, and can fire a moment before
+				// ctx's own timer marks it done: the cause is the same.
+				err = context.DeadlineExceeded
 			}
 			return nil, fmt.Errorf("hop: %s extending to %s: %w", h, next, err)
 		}
