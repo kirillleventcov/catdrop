@@ -294,7 +294,13 @@ func (s *Server) handleAddRegistry(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	var warnings []string
-	nodes, err := engine.LoadNodes(ctx, []string{ref.String()}, nil, true, func(format string, a ...any) {
+	have, err := s.loadSettings()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not read the settings: "+err.Error())
+		return
+	}
+	n := engine.Network{Registries: []string{ref.String()}, Via: have.Via, CA: have.CA}
+	nodes, err := n.Nodes(ctx, true, func(format string, a ...any) {
 		warnings = append(warnings, fmt.Sprintf(format, a...))
 	})
 	if err != nil {
@@ -399,7 +405,8 @@ func (s *Server) handleNodes(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	nodes, err := engine.LoadNodes(ctx, refs, nil, r.URL.Query().Get("refresh") == "1", func(format string, a ...any) {
+	n := engine.Network{Registries: refs, Via: cfg.Via, CA: cfg.CA}
+	nodes, err := n.Nodes(ctx, r.URL.Query().Get("refresh") == "1", func(format string, a ...any) {
 		out.Warnings = append(out.Warnings, fmt.Sprintf(format, a...))
 	})
 	if err != nil {

@@ -426,8 +426,9 @@ its address.
   maintainer vouches for them; nothing proves two operators are different
   people, or that a node does not log. A maintainer who lists colluding nodes
   under different names defeats the second half entirely.
-- The registry itself is fetched directly from your address, so whoever serves
-  it learns that this address uses catdrop.
+- The registry itself is fetched directly from your address, unless you set a
+  proxy with `via`, so whoever serves it learns that this address uses
+  catdrop.
 - A browser recipient cannot use hops, and its relay connection always comes
   from its own address.
 
@@ -460,10 +461,11 @@ gamma  Carol Example  FR     gamma.example.com  yes  yes
 ```
 
 `catdrop nodes ping` adds a column with how quickly each relay accepts a
-connection from you. `catdrop nodes update` fetches every registry again now; otherwise a list is
-refreshed when it is more than six hours old. `catdrop nodes remove <url>`
-drops one. If a registry cannot be reached, its last good list is used until
-that list expires.
+connection from you, which shows each of them your address unless `via` names a
+proxy. `catdrop nodes update` fetches every registry again now; otherwise a
+list is refreshed when it is more than six hours old. `catdrop nodes remove
+<url>` drops one. If a registry cannot be reached, its last good list is used
+until that list expires.
 
 **How a node is picked.** With registries and no relay of your own,
 `catdrop send` measures how quickly a random sample of up to six nodes
@@ -778,6 +780,7 @@ on the command line wins over a setting.
 | `download-dir` | Where downloads and an inbox go when no folder is given. |
 
 `hops` and `via` apply only to transfers that are private or relay-only.
+Fetching the registries, and `catdrop nodes ping`, go through `via` always.
 
 ### Events, for programs
 

@@ -17,7 +17,6 @@ import (
 
 	"github.com/kirillleventcov/catdrop/internal/registry"
 	"github.com/kirillleventcov/catdrop/internal/transport"
-	"github.com/kirillleventcov/catdrop/internal/via"
 )
 
 // hopCount is how many hops Private puts between this machine and the relay.
@@ -43,14 +42,43 @@ func RegistryCache() *registry.Cache {
 	return &registry.Cache{Dir: filepath.Join(dir, "catdrop", "registries")}
 }
 
-// LoadNodes returns the nodes every registry in refs lists, refreshing any
+// Nodes returns the public nodes that n's registries list, for showing and
+// choosing from. refresh fetches every registry again, however fresh its list.
+//
+// The requests take n's proxy if it names one, even though a transfer does so
+// only when it is private: somebody who set up a proxy did not do it to have
+// their address given away by a look at a list.
+func (n Network) Nodes(ctx context.Context, refresh bool, warn func(format string, args ...any)) ([]registry.Node, error) {
+	r, err := newRoute(Network{Via: n.Via, CA: n.CA}, false)
+	if err != nil {
+		return nil, err
+	}
+	return loadNodes(ctx, n.Registries, registryClient(r), refresh, warn)
+}
+
+// TimeNodes measures how quickly each node's relay answers, through n's proxy
+// if it names one. Without a proxy, every one of them sees this machine's
+// address.
+func (n Network) TimeNodes(ctx context.Context, nodes []registry.Node) ([]registry.ProbeResult, error) {
+	r, err := newRoute(Network{Via: n.Via}, false)
+	if err != nil {
+		return nil, err
+	}
+	timeout := 3 * time.Second
+	if r.proxy != nil {
+		timeout = 20 * time.Second // it may be Tor, which takes its time
+	}
+	return registry.Probe(ctx, nodes, r.dial, timeout), nil
+}
+
+// loadNodes returns the nodes every registry in refs lists, refreshing any
 // list that has not been fetched for a while. hc makes the requests; nil is a
 // default client that connects from this machine's own address.
 //
 // A registry that cannot be reached is reported through warn and skipped,
 // and so is one whose last good list has expired. It is an error only when
 // no registry yields a list.
-func LoadNodes(ctx context.Context, refs []string, hc *http.Client, force bool, warn func(format string, args ...any)) ([]registry.Node, error) {
+func loadNodes(ctx context.Context, refs []string, hc *http.Client, force bool, warn func(format string, args ...any)) ([]registry.Node, error) {
 	if len(refs) == 0 {
 		return nil, errors.New("no registry of public nodes is configured")
 	}
@@ -174,10 +202,8 @@ type senderNet struct {
 // address uses catdrop, so it goes direct unless there is a proxy. It cannot
 // go through hops: they are chosen from what it says.
 func registryClient(r *route) *http.Client {
-	if r.proxy == nil {
-		return nil
-	}
-	return via.HTTPClient(r.proxy.DialContext)
+	direct := &route{proxy: r.proxy, rootCAs: r.rootCAs, routed: r.proxy != nil}
+	return direct.httpClient()
 }
 
 // autoHops reports whether Private should choose hops from the registries:
@@ -200,7 +226,7 @@ func (n Network) forSender(ctx context.Context, em *emitter, saved *transport.Id
 
 	var nodes []registry.Node
 	if (!explicit || auto) && len(n.Registries) > 0 {
-		nodes, err = LoadNodes(ctx, n.Registries, registryClient(r), false, em.warnf)
+		nodes, err = loadNodes(ctx, n.Registries, registryClient(r), false, em.warnf)
 		if err != nil && !explicit {
 			return nil, withCode(CodeSetup, err)
 		}
@@ -429,7 +455,7 @@ func (n Network) forRecipient(ctx context.Context, text string, em *emitter) (*r
 	if !auto {
 		return rn, nil
 	}
-	rn.nodes, err = LoadNodes(ctx, n.Registries, registryClient(r), false, em.warnf)
+	rn.nodes, err = loadNodes(ctx, n.Registries, registryClient(r), false, em.warnf)
 	if err != nil {
 		em.warnf("%v; continuing without hops, so the relay and the broker will see this machine's IP address", err)
 		rn.auto = false

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"sort"
 	"strings"
@@ -28,7 +27,10 @@ Usage:
   catdrop nodes add <address>   trust a registry: https://.../nodes.json#regkey:...
   catdrop nodes remove <url>    stop using a registry
   catdrop nodes update          fetch every registry again now
-  catdrop nodes ping            measure how quickly each node answers`
+  catdrop nodes ping            measure how quickly each node answers
+
+These requests go through the 'via' setting's proxy, if there is one. Without
+it, 'ping' shows this machine's IP address to every node on the lists.`
 
 func cmdNodes(args []string) error {
 	var c common
@@ -56,15 +58,19 @@ func cmdNodes(args []string) error {
 		if len(refs) == 0 {
 			return errors.New("no registry is configured. Add one with: catdrop nodes add <address>")
 		}
-		nodes, err := engine.LoadNodes(ctx, refs, nil, args[0] == "update", warn)
+		n := engine.Network{Registries: refs, Via: cfg.Via, CA: cfg.CA}
+		nodes, err := n.Nodes(ctx, args[0] == "update", warn)
 		if err != nil {
 			return err
 		}
 		var latency map[string]string
 		if args[0] == "ping" {
+			results, err := n.TimeNodes(ctx, nodes)
+			if err != nil {
+				return err
+			}
 			latency = map[string]string{}
-			var d net.Dialer
-			for _, res := range registry.Probe(ctx, nodes, d.DialContext, 3*time.Second) {
+			for _, res := range results {
 				if res.Err != nil {
 					latency[res.Name] = "no answer"
 				} else {
@@ -84,7 +90,8 @@ func cmdNodes(args []string) error {
 		}
 		// Fetch and verify before saving, so a mistyped key is caught now
 		// rather than as a warning on every later transfer.
-		nodes, err := engine.LoadNodes(ctx, []string{ref.String()}, nil, true, warn)
+		n := engine.Network{Registries: []string{ref.String()}, Via: cfg.Via, CA: cfg.CA}
+		nodes, err := n.Nodes(ctx, true, warn)
 		if err != nil {
 			return err
 		}
