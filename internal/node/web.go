@@ -21,9 +21,14 @@ type webApp struct {
 }
 
 // wasmCache is how long a browser may cache main.wasm, as the Worker sets
-// it. The binary is content-stable for a given build, which is what makes
-// "immutable" safe: replace main.js and main.wasm together.
-const wasmCache = "public, max-age=31536000, immutable"
+// it. The page asks for it as /main.wasm?v=<hash>, so a new build has a new
+// address, and what is at the old one never changes. Asked for without, it
+// is checked again every time: a browser that kept it for a year would run an
+// old client under a new page.
+const (
+	wasmCache   = "public, max-age=31536000, immutable"
+	wasmNoCache = "public, no-cache"
+)
 
 // webWriteTimeout bounds writing one static file. The server's own write
 // timeout is short, for the relay's sake; main.wasm is 25 MiB uncompressed
@@ -164,7 +169,11 @@ func (a *webApp) serveWasm(w http.ResponseWriter, r *http.Request) {
 		// Set explicitly rather than sniffed: the file's name ends in .zst
 		// or .gz, which would produce the wrong type.
 		h.Set("Content-Type", "application/wasm")
-		h.Set("Cache-Control", wasmCache)
+		if r.URL.Query().Get("v") != "" {
+			h.Set("Cache-Control", wasmCache)
+		} else {
+			h.Set("Cache-Control", wasmNoCache)
+		}
 		h.Set("Vary", "Accept-Encoding")
 		if c.encoding != "" {
 			h.Set("Content-Encoding", c.encoding)

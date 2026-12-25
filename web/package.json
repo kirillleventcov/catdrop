@@ -6,8 +6,8 @@
   "scripts": {
     "wasm": "cd .. && go run ./cmd/catdropwasmbuild -out web/public",
     "build": "bun run wasm && bun run bundle",
-    "bundle": "bun build ./src/main.tsx --outdir=./public --target=browser --minify --define:process.env.NODE_ENV='\"production\"'",
-    "dev": "bun build ./src/main.tsx --outdir=./public --target=browser --watch",
+    "bundle": "NODE_ENV=production bun run build.ts",
+    "dev": "bun run build.ts --watch",
     "typecheck": "tsc --noEmit",
     "test": "bun test"
   },

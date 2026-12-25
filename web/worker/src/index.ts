@@ -31,8 +31,13 @@ export interface Env {
   BROKER?: Fetcher;
 }
 
-/** How long a browser may cache the wasm binary. It is content-stable. */
+/**
+ * How long a browser may cache the wasm binary. The page asks for it as
+ * /main.wasm?v=<hash>, so a new build has a new address, and what is at the
+ * old one never changes. Asked for without, it is checked again every time.
+ */
 const WASM_CACHE = "public, max-age=31536000, immutable";
+const WASM_NO_CACHE = "public, no-cache";
 
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
@@ -86,7 +91,7 @@ async function serveWasm(req: Request, env: Env): Promise<Response> {
       // Set explicitly rather than sniffed: the stored object's key ends in
       // .zst or .gz, which would produce the wrong type.
       "Content-Type": "application/wasm",
-      "Cache-Control": WASM_CACHE,
+      "Cache-Control": new URL(req.url).searchParams.get("v") ? WASM_CACHE : WASM_NO_CACHE,
       Vary: "Accept-Encoding",
     });
     if (c.encoding) headers.set("Content-Encoding", c.encoding);

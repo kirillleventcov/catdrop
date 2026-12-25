@@ -40,7 +40,13 @@ The two machines find each other through a *relay*, a server that passes
 encrypted traffic between them without being able to read it. When the two
 can reach each other directly, the file then goes directly; when they cannot,
 it keeps going through the relay. Either way the relay only ever sees
-ciphertext. catdrop is built on [tailcat](https://github.com/tailscale/tailcat),
+ciphertext.
+
+There are three ways to use it, and they all speak to each other: the
+command, [the app](#the-app) (`catdrop ui`, the same program in a window), and
+[the browser](#receiving), where a recipient needs nothing installed.
+
+catdrop is built on [tailcat](https://github.com/tailscale/tailcat),
 which provides the tunnels; you need no Tailscale account and no root.
 
 **The state of the network.** catdrop is designed to run on public *nodes*
@@ -331,10 +337,16 @@ catdrop will not write a download through a symbolic link sitting where its
 **In a browser.** If the node that made the link also serves the browser app,
 the recipient opens the link and downloads with nothing installed. A node
 that does not serve it answers the link with a short page explaining how to
-open it with `catdrop get`. A browser
-has no `.part` file to come back to: on a dropped connection the page offers
-to reconnect and continue, but a reload starts the transfer again. See
-[Known limits](#known-limits) for what a browser cannot do.
+open it with `catdrop get`.
+
+The page says what is on offer before anything moves, and saves straight into
+the folder you choose in Chrome and Edge. Firefox and Safari cannot do that:
+there it arrives as an ordinary download, several files as one `.zip`. It
+makes a dropped connection again by itself, and a transfer you stop goes on
+from where it was. A browser has no `.part` file to come back to, though, so a
+reload starts the transfer again. If the invitation is to an inbox, you choose
+files or folders, or drop them on the page. See [Known limits](#known-limits)
+for what a browser cannot do.
 
 ## The app
 
@@ -899,18 +911,19 @@ $ make web           # build the browser client into web/public
 $ make dev-node      # a node on 127.0.0.1 to try things against
 ```
 
-The end-to-end tests start a real relay in-process and run transfers through
-a real tunnel: folders, several recipients and no limit, resume, inbox, the
-lock, and the drain on exit. The command-line tests start three nodes and a
-signed registry and run `send` and `get` with nothing else configured.
-Relay-only mode is checked by a tap between the peers and the relay that reads
-every packet delivered and fails on any address a peer is sent, with a control
-run showing the tap catches them in the default mode. `--via` is checked with
-a relay whose name only a stand-in SOCKS proxy can resolve. `--hops` is
-checked with two hops per side in separate processes: each hop's log, and the
-relay's, must show its two neighbours only. `testdata/wire-vectors.json` is
-checked by both the Go code and the TypeScript mirror, so the two cannot drift
-apart silently.
+The end-to-end tests start a real relay in-process and run transfers through a
+real tunnel: folders, several recipients and no limit, resume, inbox, the lock,
+and the drain on exit. The command-line tests start three nodes and a signed
+registry and run `send` and `get` with nothing else configured. Relay-only mode
+is checked by a tap between the peers and the relay that reads every packet
+delivered and fails on any address a peer is sent, with a control run showing
+the tap catches them in the default mode. `--via` is checked with a relay whose
+name only a stand-in SOCKS proxy can resolve. `--hops` is checked with two hops
+per side in separate processes: each hop's log, and the relay's, must show its
+two neighbours only. The vectors in `testdata/`, for the wire format, for safe
+file names and for sizes, are checked by both the Go code and the TypeScript
+mirror, so the two cannot drift apart silently. The browser app's tests run its
+whole client against a sender in memory that drops, stalls and refuses.
 
 The Cloudflare Worker broker and the browser app can be run locally with
 `wrangler dev`; see [worker/README.md](worker/README.md) and
@@ -919,13 +932,17 @@ same app with no Cloudflare account.
 
 ## Known limits
 
-- **Browser transfers always go through the relay**, so their speed is the
-  relay's, and every byte crosses it twice. A browser cannot hole punch, use
-  hops, send files, or run an inbox; it can download, and upload into an
-  inbox.
-- **Firefox and Safari cannot stream downloads to disk.** There the browser
-  holds the file in memory and refuses transfers over 512 MiB. Use `catdrop`
-  or a Chromium-based browser for anything larger.
+- **Browser transfers always go through the relay**, and every byte crosses it
+  twice. The browser's side of the tunnel is WebAssembly on one thread and
+  manages a few megabytes a second at best, 2 to 6 on the machine this was
+  written on, where `catdrop get` did 60 through the same relay. A browser
+  cannot hole punch, use hops, send files, or run an inbox; it can download,
+  and upload into an inbox.
+- **Firefox and Safari cannot stream downloads into a folder.** There the
+  browser holds everything until the last byte is in: up to 512 MiB in memory,
+  and more than that in the site's private storage on disk, if the browser has
+  room there. If it has not, the page says so before fetching anything. Use
+  `catdrop` or a Chromium-based browser for very large transfers.
 - **A link opens the browser app only if its node serves it** (`catnode
   --web-dir`). Other nodes answer the link with a short page that says how to
   open it with `catdrop get`. Nothing in a registry says which nodes serve

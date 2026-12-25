@@ -23,16 +23,21 @@ import (
 	"io"
 	"log"
 	"net"
+	"os"
 	"syscall/js"
 	"time"
 
 	"github.com/kirillleventcov/catdrop/internal/transport"
 )
 
-// dialTimeout bounds bringing the tunnel up, including handshake retries.
+// dialTimeout bounds bringing the tunnel up, including handshake retries,
+// for a caller that names no timeout of its own.
 const dialTimeout = 60 * time.Second
 
 func main() {
+	// The tunnel's packages log their comings and goings, which in a browser
+	// is the console of somebody who only opened a link.
+	log.SetOutput(io.Discard)
 	js.Global().Set("catdropNewIdentity", js.FuncOf(catdropNewIdentity))
 	js.Global().Set("catdropDial", js.FuncOf(catdropDial))
 	if f := js.Global().Get("onCatdropReady"); f.Type() == js.TypeFunction {
@@ -74,8 +79,14 @@ func catdropNewIdentity(this js.Value, args []js.Value) any {
 //	  token: string,       // the sender's "tc..." token (required)
 //	  port: number,        // TCP port inside the tunnel (required)
 //	  privateKey: string,  // from catdropNewIdentity; ephemeral if empty
+//	  timeout: number,     // milliseconds to try for; a minute if absent
+//	  signal: AbortSignal, // gives up when it fires
 //	  verbose: bool,
 //	})
+//
+// What it rejects with has a code: "invitation" for a token that is not one,
+// "aborted" when signal fired, and "unreachable" when the sender did not
+// answer, for whatever reason: from here they all look alike.
 //
 // It resolves to a connection object:
 //
@@ -98,13 +109,21 @@ func catdropDial(this js.Value, args []js.Value) any {
 	if p := opts.Get("port"); p.Type() == js.TypeNumber {
 		port = p.Int()
 	}
+	timeout := dialTimeout
+	if t := opts.Get("timeout"); t.Type() == js.TypeNumber && t.Int() > 0 {
+		timeout = time.Duration(t.Int()) * time.Millisecond
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	unhook := onAbort(opts.Get("signal"), cancel)
 
 	return makePromise(func() (any, error) {
+		defer unhook()
+		defer cancel()
 		if token == "" {
-			return nil, errors.New("token is required")
+			return nil, coded{"invitation", errors.New("token is required")}
 		}
 		if port <= 0 || port > 65535 {
-			return nil, fmt.Errorf("port %d is out of range", port)
+			return nil, coded{"invitation", fmt.Errorf("port %d is out of range", port)}
 		}
 
 		var id *transport.ClientIdentity
@@ -117,6 +136,7 @@ func catdropDial(this js.Value, args []js.Value) any {
 
 		logf := func(string, ...any) {}
 		if verbose {
+			log.SetOutput(os.Stderr)
 			logf = log.Printf
 		}
 		cl, err := transport.NewClient(transport.ClientOptions{
@@ -128,15 +148,16 @@ func catdropDial(this js.Value, args []js.Value) any {
 			// a browser receiver never contacts Tailscale.
 		})
 		if err != nil {
-			return nil, err
+			return nil, coded{"invitation", err}
 		}
 
-		ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
-		defer cancel()
 		conn, err := cl.Dial(ctx, uint16(port))
 		if err != nil {
 			cl.Close()
-			return nil, err
+			if errors.Is(ctx.Err(), context.Canceled) {
+				return nil, coded{"aborted", err}
+			}
+			return nil, coded{"unreachable", err}
 		}
 
 		var pubB64 string
@@ -220,6 +241,44 @@ func optString(v js.Value, name string) string {
 	return ""
 }
 
+// coded is an error that says what kind it is in a word a program can act
+// on. It reaches JavaScript as the Error's code property.
+type coded struct {
+	code string
+	error
+}
+
+func (e coded) Unwrap() error { return e.error }
+
+func jsError(err error) js.Value {
+	e := js.Global().Get("Error").New(err.Error())
+	if c, ok := errors.AsType[coded](err); ok {
+		e.Set("code", c.code)
+	}
+	return e
+}
+
+// onAbort calls f when signal, an AbortSignal or nothing at all, fires. The
+// function it returns stops listening.
+func onAbort(signal js.Value, f func()) (stop func()) {
+	if signal.Type() != js.TypeObject {
+		return func() {}
+	}
+	if signal.Get("aborted").Truthy() {
+		f()
+		return func() {}
+	}
+	listener := js.FuncOf(func(js.Value, []js.Value) any {
+		f()
+		return nil
+	})
+	signal.Call("addEventListener", "abort", listener)
+	return func() {
+		signal.Call("removeEventListener", "abort", listener)
+		listener.Release()
+	}
+}
+
 func makePromise(f func() (any, error)) js.Value {
 	handler := js.FuncOf(func(this js.Value, args []js.Value) any {
 		resolve, reject := args[0], args[1]
@@ -227,14 +286,18 @@ func makePromise(f func() (any, error)) js.Value {
 			if res, err := f(); err == nil {
 				resolve.Invoke(res)
 			} else {
-				reject.Invoke(js.Global().Get("Error").New(err.Error()))
+				reject.Invoke(jsError(err))
 			}
 		}()
 		return nil
 	})
+	// A Promise runs its executor before the constructor returns, so the
+	// function has done its work by then. Kept, one would be lost to every
+	// read of a transfer.
+	defer handler.Release()
 	return js.Global().Get("Promise").New(handler)
 }
 
 func rejectedPromise(err error) js.Value {
-	return js.Global().Get("Promise").Call("reject", js.Global().Get("Error").New(err.Error()))
+	return js.Global().Get("Promise").Call("reject", jsError(err))
 }

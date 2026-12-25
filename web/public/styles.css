@@ -1,127 +1,559 @@
+/* catdrop in the browser.
+ *
+ * The same objects as catdrop's own window (internal/ui/assets/app.css), and
+ * the same colours: the invitation is a claim ticket with a perforated stub,
+ * the only thing here with a fill of its own. Keep the two in step.
+ */
+
+@font-face {
+  font-family: "Martian Mono";
+  src: url("/fonts/MartianMono.woff2") format("woff2");
+  font-weight: 380 460;
+  font-stretch: 75% 87.5%;
+  font-display: swap;
+}
+
 :root {
-  color-scheme: light dark;
-  --bg: #fbfbfa;
-  --fg: #1a1a19;
-  --muted: #6b6b68;
-  --line: #e0e0dd;
-  --panel: #ffffff;
-  --accent: #2f6f4f;
-  --error: #a3302a;
-  --success: #2f6f4f;
+  color-scheme: light;
+  --sans: system-ui, -apple-system, "Segoe UI Variable Text", "Segoe UI", Roboto, "Noto Sans", Ubuntu, Cantarell, "Helvetica Neue", Arial, sans-serif;
+  --mono: "Martian Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  --desk: #eef2ef;
+  --surface: #fbfcfb;
+  --ink: #15201a;
+  --ink-2: #4b5a52;
+  --rule: #d3dbd5;
+  --edge: #8a988f;
+  --wash: #e3ece6;
+
+  --green: #2f6f4f;
+  --green-ink: #285f44;
+  --on-green: #ffffff;
+  --focus: #2f6f4f;
+
+  --ticket: #2f6f4f;
+  --ticket-ink: #eef6f0;
+  --ticket-ink-2: #c3dccb;
+  --ticket-perf: rgba(238, 246, 240, 0.5);
+  --ticket-code-bg: rgba(8, 36, 22, 0.28);
+  --ticket-focus: #f3e7b5;
+  --ticket-btn: #eef6f0;
+  --ticket-btn-ink: #1d4a33;
+  --void: #d9dfdb;
+  --void-ink: #56635b;
+
+  --error: #9c2f29;
+
+  --t-xs: 0.78rem;
+  --t-s: 0.86rem;
+  --t-m: 0.97rem;
+  --t-l: 1.1rem;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #16161a;
-    --fg: #ececea;
-    --muted: #9b9b98;
-    --line: #2c2c31;
-    --panel: #1e1e23;
-    --accent: #6cc39a;
-    --error: #e08b86;
-    --success: #6cc39a;
+    color-scheme: dark;
+    --desk: #111915;
+    --surface: #17211c;
+    --ink: #e2e9e4;
+    --ink-2: #a2b1a8;
+    --rule: #26322c;
+    --edge: #63736a;
+    --wash: #1a2621;
+
+    --green: #7ccfa4;
+    --green-ink: #8fd9b2;
+    --on-green: #0b2016;
+    --focus: #8fd9b2;
+
+    /* At night the ticket is the lit object on the desk: pale stock,
+       green print. */
+    --ticket: #d5e8db;
+    --ticket-ink: #10301f;
+    --ticket-ink-2: #3a5c48;
+    --ticket-perf: rgba(16, 48, 31, 0.4);
+    --ticket-code-bg: rgba(16, 48, 31, 0.08);
+    --ticket-focus: #1f4d36;
+    --ticket-btn: #1f4d36;
+    --ticket-btn-ink: #e9f5ed;
+    --void: #27312c;
+    --void-ink: #93a199;
+
+    --error: #f0a39c;
   }
 }
 
-* { box-sizing: border-box; }
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
 
 body {
   margin: 0;
-  background: var(--bg);
-  color: var(--fg);
-  font: 16px/1.55 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  background: var(--desk);
+  color: var(--ink);
+  font: 400 var(--t-m)/1.55 var(--sans);
+  -webkit-font-smoothing: antialiased;
 }
 
-main {
-  max-width: 42rem;
-  margin: 0 auto;
-  padding: 3rem 1.25rem 4rem;
+p, h1, h2, ul, dl, dd { margin: 0; padding: 0; }
+ul { list-style: none; }
+button, input { font: inherit; color: inherit; }
+[hidden] { display: none !important; }
+a { color: var(--green-ink); text-underline-offset: 2px; }
+
+.visually-hidden {
+  position: absolute !important;
+  width: 1px; height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
-header h1 {
-  margin: 0;
-  font-size: 1.75rem;
-  letter-spacing: -0.02em;
-}
-
-.sub { margin: 0.25rem 0 2rem; color: var(--muted); }
-
-.panel {
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  padding: 1.5rem;
-  margin-bottom: 1.5rem;
-}
-
-.panel h2 { margin: 0 0 0.75rem; font-size: 1.15rem; }
-.panel.error { border-color: var(--error); }
-.panel.error strong { color: var(--error); }
-.panel.success { border-color: var(--success); }
-
-button {
-  font: inherit;
-  font-weight: 550;
-  color: #fff;
-  background: var(--accent);
-  border: 0;
-  border-radius: 7px;
-  padding: 0.65rem 1.25rem;
-  cursor: pointer;
-}
-
-button:hover { filter: brightness(1.08); }
-button:disabled { opacity: 0.55; cursor: not-allowed; }
-
-.muted { color: var(--muted); }
-.small { font-size: 0.875rem; }
-.hint { padding: 0.5rem 0.75rem; border-left: 3px solid var(--accent); background: color-mix(in srgb, var(--accent) 7%, transparent); }
-
-ul.files { list-style: none; margin: 1rem 0; padding: 0; }
-
-ul.files li {
-  display: flex;
-  justify-content: space-between;
-  gap: 1rem;
-  padding: 0.5rem 0;
-  border-bottom: 1px solid var(--line);
-}
-
-ul.files .name { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9rem; word-break: break-all; }
-ul.files .size { color: var(--muted); white-space: nowrap; }
-
-.progress { margin: 1.25rem 0 0.5rem; }
-
-.bar {
-  height: 8px;
-  background: var(--line);
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
   border-radius: 4px;
+}
+[tabindex="-1"]:focus { outline: none; }
+
+/* ------------------------------------------------------------ the frame */
+
+.shell {
+  max-width: 56rem;
+  margin: 0 auto;
+  padding: 0 clamp(1.1rem, 4vw, 2.5rem) 5rem;
+}
+
+.topbar {
+  display: flex;
+  align-items: center;
+  min-height: 4rem;
+}
+
+.wordmark {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--ink);
+  font-weight: 720;
+  font-size: var(--t-l);
+  letter-spacing: -0.015em;
+  text-decoration: none;
+}
+.mark { width: 1.75rem; height: 1.75rem; flex: none; }
+.mark-stock { fill: var(--ticket); }
+.mark-perf { fill: none; stroke: var(--desk); }
+
+.invitation {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.75rem;
+  padding-top: clamp(1rem, 6vh, 4rem);
+}
+
+/* ------------------------------------------------------------ the ticket */
+
+.ticket {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 13.5rem;
+  min-height: 17rem;
+  border-radius: 14px;
+  background: var(--ticket);
+  color: var(--ticket-ink);
+  transition: background-color 0.5s, color 0.5s;
+}
+.ticket :focus-visible { outline-color: var(--ticket-focus); }
+
+.ticket-main {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  min-width: 0;
+  padding: 1.75rem 2rem 1.75rem 2.1rem;
+}
+
+.ticket-kind { color: var(--ticket-ink-2); font-size: var(--t-s); font-weight: 560; }
+
+.ticket-title {
+  max-width: 22ch;
+  font-size: clamp(1.55rem, 4.2vw, 2.1rem);
+  line-height: 1.15;
+  font-weight: 700;
+  letter-spacing: -0.022em;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+  padding-bottom: 0.12em; /* room for a g, which the clamp would cut */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  line-clamp: 4;
   overflow: hidden;
 }
 
-.fill {
+/* The sender chose these words: a quotation, never catdrop's own. */
+q { quotes: "“" "”"; }
+
+.ticket-body {
+  display: grid;
+  gap: 0.6rem;
+  max-width: 31rem;
+  padding-top: 0.2rem;
+}
+.ticket-body strong { font-weight: 650; overflow-wrap: anywhere; }
+.their-words { color: var(--ticket-ink-2); overflow-wrap: anywhere; }
+.their-words q { color: var(--ticket-ink); }
+.ticket-line { font-variant-numeric: tabular-nums; }
+
+.ticket-actions { display: flex; flex-wrap: wrap; gap: 0.6rem; margin-top: auto; padding-top: 1rem; }
+
+.program { display: grid; justify-items: start; gap: 0.7rem; flex-basis: 100%; min-width: 0; padding-top: 0.4rem; font-size: var(--t-s); }
+.ticket-code {
+  width: 100%;
+  padding: 0.6rem 0.75rem;
+  border-radius: 6px;
+  background: var(--ticket-code-bg);
+  font-family: var(--mono);
+  font-stretch: 75%;
+  font-weight: 420;
+  font-size: 0.76rem;
+  line-height: 1.6;
+  max-height: 7rem;
+  overflow: auto;
+  word-break: break-all;
+  user-select: all;
+}
+
+/* The stub, past the perforation: how far along it is. */
+.ticket-stub {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 1.5rem;
+  padding: 1.75rem 1.25rem 1.6rem 1.6rem;
+  border-left: 2px dashed var(--ticket-perf);
+}
+
+/* Notches cut where the perforation meets the edges. */
+.ticket-stub::before,
+.ticket-stub::after {
+  content: "";
+  position: absolute;
+  left: -0.95rem;
+  width: 1.8rem;
+  height: 1.8rem;
+  border-radius: 50%;
+  background: var(--desk);
+}
+.ticket-stub::before { top: -0.9rem; }
+.ticket-stub::after { bottom: -0.9rem; }
+
+/* Where the ticket gets punched. It fills as the files come, and once they
+   are all here it is a hole, and shows the desk. */
+.hole {
+  --p: 0;
+  display: block;
+  flex: none;
+  width: 3.4rem;
+  height: 3.4rem;
+  border: 2px solid var(--ticket-ink);
+  border-radius: 50%;
+  background: conic-gradient(var(--ticket-ink) calc(var(--p) * 1turn), transparent 0);
+}
+.hole[data-state="busy"] {
+  border-color: var(--ticket-perf);
+  border-top-color: var(--ticket-ink);
+  animation: turn 1.1s linear infinite;
+}
+@keyframes turn { to { transform: rotate(1turn); } }
+.hole[data-state="punched"] {
+  border: 0;
+  background: var(--desk);
+  animation: punch 0.35s cubic-bezier(0.2, 1.5, 0.4, 1);
+}
+@keyframes punch { from { transform: scale(0.2); } }
+
+.stub-text { display: grid; gap: 0.15rem; }
+.stub-figure {
+  font-family: var(--mono);
+  font-stretch: 87.5%;
+  font-weight: 380;
+  font-size: 1.85rem;
+  line-height: 1.15;
+  letter-spacing: -0.04em;
+  word-spacing: -0.25em;
+  font-variant-numeric: tabular-nums;
+}
+.stub-word { font-size: 1.35rem; line-height: 1.2; font-weight: 680; letter-spacing: -0.01em; }
+.stub-label { font-size: var(--t-s); line-height: 1.35; color: var(--ticket-ink-2); }
+
+/* Not usable any more. */
+.ticket.is-void {
+  --ticket-ink: var(--void-ink);
+  --ticket-ink-2: var(--void-ink);
+  --ticket-perf: color-mix(in srgb, var(--void-ink) 45%, transparent);
+  background: var(--void);
+  color: var(--void-ink);
+}
+.ticket.is-void .ticket-title { color: var(--ink); }
+.ticket.is-void .ticket-body { color: var(--ink-2); }
+
+.bar {
+  height: 0.5rem;
+  margin-top: 0.4rem;
+  border-radius: 1rem;
+  background: var(--ticket-code-bg);
+  overflow: hidden;
+}
+.bar-fill {
+  display: block;
   height: 100%;
-  background: var(--accent);
-  transition: width 0.15s linear;
+  border-radius: inherit;
+  background: var(--ticket-ink);
+  transform-origin: left center;
+  transition: transform 0.25s linear;
 }
 
-.threat {
-  margin-top: 2.5rem;
-  padding-top: 1.5rem;
-  border-top: 1px solid var(--line);
-  font-size: 0.9rem;
-  color: var(--muted);
+/* On a narrow page the stub tears off along the bottom instead. */
+@media (max-width: 40rem) {
+  .ticket { grid-template-columns: minmax(0, 1fr); min-height: 0; }
+  .ticket-main { padding: 1.4rem 1.35rem 1.5rem; }
+  .ticket-actions .btn { flex: 1 1 auto; }
+  .ticket-stub {
+    flex-direction: row;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 1rem;
+    padding: 1.15rem 1.35rem 1.2rem;
+    border-left: 0;
+    border-top: 2px dashed var(--ticket-perf);
+  }
+  .ticket-stub::before, .ticket-stub::after { top: -0.95rem; bottom: auto; }
+  .ticket-stub::before { left: -0.9rem; }
+  .ticket-stub::after { left: auto; right: -0.9rem; }
+  .hole { width: 2.6rem; height: 2.6rem; }
+  .stub-figure { font-size: 1.5rem; }
 }
 
-.threat h3 { font-size: 0.95rem; color: var(--fg); margin: 0 0 0.75rem; }
-.threat ul { margin: 0; padding-left: 1.1rem; }
-.threat li { margin-bottom: 0.6rem; }
-.threat strong { color: var(--fg); }
+/* ------------------------------------------------------------ buttons */
 
-code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.9em;
-  background: color-mix(in srgb, var(--fg) 8%, transparent);
-  padding: 0.1em 0.35em;
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.6rem;
+  padding: 0 1.15rem;
+  border: 1px solid var(--edge);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink);
+  font-weight: 580;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.btn:hover { background: var(--wash); }
+.btn:disabled { opacity: 0.5; cursor: default; }
+
+.btn-primary { background: var(--green); border-color: var(--green); color: var(--on-green); }
+.btn-primary:hover { background: var(--green); filter: brightness(1.08); }
+
+.btn-on-ticket { border-color: var(--ticket-btn); background: var(--ticket-btn); color: var(--ticket-btn-ink); }
+.btn-on-ticket:hover { background: var(--ticket-btn); filter: brightness(1.06); }
+.btn-on-ticket:disabled:hover { filter: none; }
+
+.btn-on-ticket-quiet { border-color: var(--ticket-perf); color: var(--ticket-ink); }
+.btn-on-ticket-quiet:hover { background: var(--ticket-code-bg); }
+
+.btn-row { display: flex; flex-wrap: wrap; gap: 0.6rem; }
+
+.link-btn {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--green-ink);
+  font-size: var(--t-s);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 1.9rem; height: 1.9rem;
+  border: 0;
   border-radius: 4px;
+  background: none;
+  color: var(--ink-2);
+  font-size: 1.2rem;
+  line-height: 1;
+  cursor: pointer;
+}
+.icon-btn:hover { background: var(--wash); color: var(--ink); }
+
+/* ------------------------------------------------------------ files */
+
+.files { display: grid; gap: 0.75rem; justify-items: start; }
+.filelist { width: 100%; border-top: 1px solid var(--rule); }
+.file {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 1rem;
+  align-items: center;
+  min-height: 2.6rem;
+  padding: 0.3rem 0 0.3rem 1.75rem;
+  border-bottom: 1px solid var(--rule);
+}
+.file-name { display: flex; min-width: 0; white-space: nowrap; }
+/* The folder gives way before the name does. */
+.file-folder { flex: 0 1 auto; min-width: 1.5em; overflow: hidden; text-overflow: ellipsis; color: var(--ink-2); white-space: pre; }
+.file-base { flex: 0 1 auto; min-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+.file-folder + .file-base { flex-shrink: 0.2; }
+.file-size { color: var(--ink-2); font-size: var(--t-s); font-variant-numeric: tabular-nums; }
+
+/* A small punch hole that fills, then a tick. */
+.file:not(.is-pick)::before {
+  content: "";
+  position: absolute;
+  left: 0.3rem;
+  top: 50%;
+  width: 0.6rem; height: 0.6rem;
+  margin-top: -0.3rem;
+  border-radius: 50%;
+  border: 1.5px solid var(--edge);
+}
+.file.is-now::before { border-color: var(--green) !important; background: conic-gradient(var(--green) 50%, transparent 0); }
+.file.is-now .file-base { font-weight: 620; }
+.file.is-done::before {
+  width: 0.4rem !important; height: 0.75rem !important;
+  margin-top: -0.5rem !important;
+  left: 0.4rem;
+  border-radius: 0 !important;
+  border: solid var(--green) !important;
+  border-width: 0 2px 2px 0 !important;
+  transform: rotate(45deg);
+}
+
+.file.is-pick { grid-template-columns: minmax(0, 1fr) auto auto; padding-left: 0; gap: 0.75rem; }
+
+/* ------------------------------------------------------------ choosing */
+
+.chooser { display: grid; gap: 1.1rem; }
+.dropzone {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.9rem 1.5rem;
+  padding: 1.4rem 1.6rem;
+  border: 1.5px dashed var(--edge);
+  border-radius: 12px;
+}
+.dropzone.is-over { border-color: var(--green); border-style: solid; background: var(--wash); }
+.dropzone-title { font-weight: 620; }
+.chooser-sum { display: flex; flex-wrap: wrap; gap: 1rem; align-items: baseline; color: var(--ink-2); font-size: var(--t-s); }
+
+/* ------------------------------------------------------------ landing */
+
+.landing { padding-top: clamp(1rem, 7vh, 4.5rem); }
+
+.headline {
+  max-width: 17ch;
+  font-size: clamp(2.1rem, 6.4vw, 3.5rem);
+  line-height: 1.04;
+  font-weight: 740;
+  letter-spacing: -0.035em;
+  text-wrap: balance;
+}
+.lead { max-width: 36rem; margin-top: 1.1rem; color: var(--ink-2); font-size: var(--t-l); }
+
+/* Where the ticket will be: its outline, and a place to put it. */
+.ghost {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 9rem;
+  margin-top: 2.5rem;
+  border: 1.5px dashed var(--edge);
+  border-radius: 14px;
+}
+.ghost-main { display: grid; gap: 0.7rem; min-width: 0; padding: 1.75rem 1.75rem 1.6rem 2rem; }
+.ghost-title { font-size: 1.3rem; font-weight: 690; letter-spacing: -0.012em; }
+.paste-row { display: flex; gap: 0.6rem; }
+.ghost-stub {
+  position: relative;
+  display: grid;
+  place-items: center;
+  border-left: 1.5px dashed var(--edge);
+}
+.ghost-stub .hole { border: 1.5px dashed var(--edge); }
+.ghost-stub::before, .ghost-stub::after {
+  content: "";
+  position: absolute;
+  left: -0.95rem;
+  width: 1.8rem;
+  height: 0.9rem;
+  background: var(--desk);
+  border: 1.5px solid var(--edge);
+}
+.ghost-stub::before { top: -1.5px; border-top: 0; border-radius: 0 0 0.9rem 0.9rem; }
+.ghost-stub::after { bottom: -1.5px; border-bottom: 0; border-radius: 0.9rem 0.9rem 0 0; }
+
+@media (max-width: 40rem) {
+  .ghost { grid-template-columns: minmax(0, 1fr); }
+  .ghost-main { padding: 1.35rem; }
+  .ghost-stub { display: none; }
+}
+
+.input {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  min-height: 2.6rem;
+  padding: 0.45rem 0.75rem;
+  border: 1px solid var(--edge);
+  border-radius: 7px;
+  background: var(--surface);
+}
+.input::placeholder { color: var(--ink-2); opacity: 0.85; font-family: var(--sans); font-size: var(--t-m); }
+.input[aria-invalid="true"] { border-color: var(--error); }
+.input-code { font-family: var(--mono); font-stretch: 75%; font-size: var(--t-s); }
+
+.hint { color: var(--ink-2); font-size: var(--t-s); }
+.hint.is-error { color: var(--error); }
+
+/* ------------------------------------------------------------ the terms */
+
+.terms {
+  margin-top: clamp(3.5rem, 9vh, 5.5rem);
+}
+.terms-head { display: grid; gap: 0.35rem; padding-bottom: 1rem; color: var(--ink-2); }
+.terms h2 { color: var(--ink); font-size: 1.3rem; line-height: 1.25; font-weight: 690; letter-spacing: -0.012em; }
+.terms dl > div {
+  display: grid;
+  grid-template-columns: 15rem minmax(0, 1fr);
+  gap: 0.25rem 2rem;
+  padding: 0.95rem 0;
+  border-top: 1px solid var(--rule);
+}
+.terms dt { font-weight: 620; }
+.terms dd { max-width: 37rem; color: var(--ink-2); }
+.terms dd strong { color: var(--ink); font-weight: 620; }
+@media (max-width: 40rem) {
+  .terms dl > div { grid-template-columns: minmax(0, 1fr); }
+}
+
+code { font-family: var(--mono); font-stretch: 75%; font-weight: 420; font-size: 0.88em; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+  /* A wait still has to look like one. */
+  .hole[data-state="busy"] { animation: none; border-style: dashed; }
+}
+
+@media (forced-colors: active) {
+  .ticket, .ghost { border: 1px solid; }
+  .bar { border: 1px solid; }
+  .bar-fill { background: Highlight; }
 }

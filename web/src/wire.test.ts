@@ -158,6 +158,21 @@ describe("manifest", () => {
     expect(parse(good).files[0].name).toBe("a.txt");
   });
 
+  test("accepts an inbox, which has no files", () => {
+    for (const files of [null, []]) {
+      expect(parse({ v: 1, mode: "receive", total_size: 0, files }).files).toEqual([]);
+    }
+    expect(() => parse({ ...good, files: null })).toThrow("no file list");
+  });
+
+  test("accepts an empty file, which has no chunks", () => {
+    for (const chunks of [null, []]) {
+      const files = [...good.files, { name: "empty", size: 0, chunk_size: 1 << 20, chunks }];
+      expect(parse({ ...good, files }).files.at(-1)?.chunks).toEqual([]);
+    }
+    expect(() => parse({ ...good, files: [{ ...good.files[0], chunks: null }] })).toThrow("has 0 chunk hashes");
+  });
+
   test("rejects manifests that do not add up", () => {
     // The manifest is peer-written and decides what the page writes to disk.
     expect(() => parse({ ...good, total_size: 999 })).toThrow();

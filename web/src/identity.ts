@@ -17,11 +17,20 @@ export interface Identity {
   publicKey: string;
 }
 
+/**
+ * For as long as the page lives it is kept here as well: a browser that will
+ * not store it must still be the same one to the sender when a dropped
+ * connection is made again.
+ */
+let current: Identity | undefined;
+
 /** loadIdentity returns this browser's identity, creating it on first use. */
 export async function loadIdentity(): Promise<Identity> {
-  const stored = readStored();
-  if (stored) return stored;
+  current ??= readStored() ?? (await mint());
+  return current;
+}
 
+async function mint(): Promise<Identity> {
   const id = await newIdentity();
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(id));
@@ -29,7 +38,7 @@ export async function loadIdentity(): Promise<Identity> {
     // Private browsing, or storage denied. The transfer still works; it just
     // cannot be resumed after a reload, because the sender will not recognise
     // the new identity.
-    console.warn("catdrop: could not persist this browser's identity; resume will not work.");
+    console.warn("catdrop: could not store this browser's identity, so reloading the page loses the invitation.");
   }
   return id;
 }
@@ -44,13 +53,4 @@ function readStored(): Identity | null {
     /* unreadable or unparseable: fall through and mint a new one */
   }
   return null;
-}
-
-/** forgetIdentity discards the stored identity. */
-export function forgetIdentity(): void {
-  try {
-    localStorage.removeItem(STORAGE_KEY);
-  } catch {
-    /* nothing to do */
-  }
 }

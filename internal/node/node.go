@@ -22,6 +22,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -657,32 +658,9 @@ var invitationPath = regexp.MustCompile(`^/i/[A-Za-z0-9_-]{1,64}$`)
 // invitationPage is what a short link shows in a browser on a node without
 // the browser app. It has no script: the link's key is in the address after
 // the '#', which a page that runs nothing cannot read or send anywhere.
-const invitationPage = `<!doctype html>
-<html lang="en">
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex">
-<title>A catdrop invitation</title>
-<style>
-  :root { color-scheme: light dark; }
-  body { font: 16px/1.5 system-ui, sans-serif; max-width: 34rem; margin: 12vh auto; padding: 0 1.25rem; }
-  h1 { font-size: 1.35rem; margin: 0 0 1rem; }
-  code { font: 0.95em ui-monospace, monospace; }
-  pre { padding: 0.75rem 1rem; border: 1px solid; border-radius: 6px; overflow-x: auto; }
-  p { margin: 0 0 1rem; }
-</style>
-<h1>Someone sent you files with catdrop</h1>
-<p>This address is an invitation to receive them, straight from the sender's
-computer. This server does not offer the in-browser receiver, so the
-invitation is opened with the catdrop program.</p>
-<p>Copy the whole address of this page from the address bar, including
-everything after the <code>#</code>, and run:</p>
-<pre><code>catdrop get '&lt;the address&gt;'</code></pre>
-<p>catdrop is free software:
-<a href="https://github.com/kirillleventcov/catdrop" rel="noreferrer">github.com/kirillleventcov/catdrop</a>.
-Nothing has been downloaded by opening this page, and the invitation has not
-been used.</p>
-`
+//
+//go:embed invitation.html
+var invitationPage string
 
 // port80Handler routes the plain HTTP listener.
 func (n *Node) port80Handler() http.Handler {

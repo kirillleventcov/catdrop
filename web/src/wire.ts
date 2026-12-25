@@ -70,6 +70,14 @@ export class ProtocolError extends Error {
   }
 }
 
+/** Truncated is a stream that stopped in the middle of a frame. */
+export class Truncated extends ProtocolError {
+  constructor(where: string) {
+    super(`stream ended inside a frame ${where}`);
+    this.name = "Truncated";
+  }
+}
+
 /** The byte stream the WASM client hands back. */
 export interface Stream {
   publicKey: string;
@@ -98,30 +106,49 @@ export interface Frame {
  * rather than filling browser memory.
  */
 export class FrameReader {
-  private buf = new Uint8Array(0);
+  /** What has been read and not yet used, in the pieces it came in. */
+  private pieces: Uint8Array[] = [];
+  private held = 0;
   private eof = false;
 
-  constructor(private stream: Stream) {}
+  /** onBytes, if given, hears how much of the frame under way is here. */
+  constructor(
+    private stream: Pick<Stream, "read">,
+    private onBytes?: (held: number) => void,
+  ) {}
 
-  private append(chunk: Uint8Array): void {
-    const next = new Uint8Array(this.buf.length + chunk.length);
-    next.set(this.buf, 0);
-    next.set(chunk, this.buf.length);
-    this.buf = next;
-  }
-
-  /** fill reads until the buffer holds at least n bytes, or the stream ends. */
+  /** fill reads until at least n bytes are held, or the stream ends. */
   private async fill(n: number): Promise<boolean> {
-    while (this.buf.length < n) {
+    while (this.held < n) {
       if (this.eof) return false;
       const chunk = await this.stream.read();
       if (chunk === null) {
         this.eof = true;
         return false;
       }
-      this.append(chunk);
+      this.pieces.push(chunk);
+      this.held += chunk.length;
+      this.onBytes?.(Math.min(this.held, n));
     }
     return true;
+  }
+
+  /** take returns the next n bytes, which fill has made sure are there. */
+  private take(n: number): Uint8Array {
+    const out = new Uint8Array(n);
+    let at = 0;
+    let used = 0;
+    while (at < n) {
+      const p = this.pieces[used];
+      const part = p.subarray(0, n - at);
+      out.set(part, at);
+      at += part.length;
+      if (part.length === p.length) used++;
+      else this.pieces[used] = p.subarray(part.length);
+    }
+    this.pieces.splice(0, used);
+    this.held -= n;
+    return out;
   }
 
   /**
@@ -132,12 +159,12 @@ export class FrameReader {
    */
   async next(): Promise<Frame | null> {
     if (!(await this.fill(HEADER_SIZE))) {
-      if (this.buf.length === 0) return null; // clean EOF on a frame boundary
-      throw new ProtocolError("stream ended inside a frame header");
+      if (this.held === 0) return null; // clean EOF on a frame boundary
+      throw new Truncated("header");
     }
-    const type = this.buf[0];
-    const view = new DataView(this.buf.buffer, this.buf.byteOffset, this.buf.byteLength);
-    const len = view.getUint32(1, false);
+    const header = this.take(HEADER_SIZE);
+    const type = header[0];
+    const len = new DataView(header.buffer).getUint32(1, false);
 
     const cap = maxPayload(type);
     if (len > cap) {
@@ -146,18 +173,14 @@ export class FrameReader {
         `${frameName(type)} frame declares ${len} bytes, cap is ${cap}`,
       );
     }
-    if (!(await this.fill(HEADER_SIZE + len))) {
-      throw new ProtocolError("stream ended inside a frame payload");
-    }
-    const payload = this.buf.slice(HEADER_SIZE, HEADER_SIZE + len);
-    this.buf = this.buf.slice(HEADER_SIZE + len);
-    return { type, payload };
+    if (!(await this.fill(len))) throw new Truncated("payload");
+    return { type, payload: this.take(len) };
   }
 }
 
 /** writeFrame emits one frame. */
 export async function writeFrame(
-  stream: Stream,
+  stream: Pick<Stream, "write">,
   type: number,
   payload?: Uint8Array,
 ): Promise<void> {
@@ -256,6 +279,8 @@ export function parseManifest(payload: Uint8Array): Manifest {
   if (m.mode !== "send" && m.mode !== "receive") {
     throw new Error(`manifest mode "${m.mode}" is not "send" or "receive"`);
   }
+  // Older senders wrote a list with nothing in it as null.
+  if (m.mode === "receive") m.files ??= [];
   if (!Array.isArray(m.files)) throw new Error("manifest has no file list");
 
   let total = 0;
@@ -268,6 +293,7 @@ export function parseManifest(payload: Uint8Array): Manifest {
       if (!f.chunk_size || f.chunk_size > MAX_DATA_FRAME) {
         throw new Error(`file ${i} ("${f.name}") has an unusable chunk size`);
       }
+      if (f.size === 0) f.chunks ??= [];
       if (f.chunks?.length !== numChunks(f)) {
         throw new Error(
           `file ${i} ("${f.name}") has ${f.chunks?.length ?? 0} chunk hashes, want ${numChunks(f)}`,

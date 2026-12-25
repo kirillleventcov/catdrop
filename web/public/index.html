@@ -7,10 +7,32 @@
     <!-- No referrer anywhere: the invitation id is in the path, and a
          referrer would leak it to any resource this page ever loads. -->
     <meta name="referrer" content="no-referrer" />
+    <!-- An invitation is nobody else's business, a search engine's least. -->
+    <meta name="robots" content="noindex" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#eef2ef" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#111915" media="(prefers-color-scheme: dark)" />
+    <!-- What a chat app shows under a link somebody pastes into it. -->
+    <meta name="description" content="Files sent straight from one computer to another, encrypted all the way." />
+    <meta property="og:title" content="A catdrop invitation" />
+    <meta property="og:description" content="Files sent straight from one computer to another, encrypted all the way." />
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/styles.css" />
+    <script type="module" src="/main.js"></script>
   </head>
   <body>
     <div id="root"></div>
-    <script type="module" src="/main.js"></script>
+    <noscript>
+      <div class="shell">
+        <main class="landing">
+          <h1 class="headline">This page needs JavaScript.</h1>
+          <p class="lead">
+            It makes the encrypted connection to the sender from inside your browser. To do without,
+            open the invitation with the catdrop program: copy this page's whole address, with
+            everything after the #, and run <code>catdrop get '&lt;the address&gt;'</code>.
+          </p>
+        </main>
+      </div>
+    </noscript>
   </body>
 </html>

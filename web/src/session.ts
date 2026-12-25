@@ -20,6 +20,7 @@ import {
   T_PUT_BEGIN,
   T_PUT_DATA,
   T_PUT_END,
+  Truncated,
   VERSION,
   chunkRange,
   decodeErr,
@@ -29,11 +30,14 @@ import {
   frameName,
   numChunks,
   parseManifest,
+  ProtocolError,
   writeFrame,
+  type Frame,
   type Manifest,
   type ManifestFile,
   type Stream,
 } from "./wire.ts";
+import { ConnectionLost, Problem, Refused } from "./problem.ts";
 import type { ChunkSink } from "./storage.ts";
 
 function hex(b: Uint8Array): string {
@@ -45,9 +49,26 @@ export function hashChunk(b: Uint8Array): string {
   return hex(blake3(b));
 }
 
-export interface Progress {
-  (file: string, done: number, total: number): void;
-}
+/** Progress is told how much of a file has crossed, as it does. */
+export type Progress = (done: number) => void;
+
+/**
+ * QUIET_MS is how long nothing at all may cross while something is owed. A
+ * computer that has gone to sleep closes no connection, so silence is the
+ * only sign of it there is. It is silence that counts and not how long a
+ * chunk takes, which over a poor line can be longer than this.
+ */
+const QUIET_MS = 45_000;
+
+/**
+ * STORE_MS is that for an uploaded file's receipt. Up to several megabytes of
+ * the file are still on their way when the last of it has been written, and
+ * then it waits for a disk.
+ */
+const STORE_MS = 300_000;
+
+/** PIECE is how much is written at a time, so that a slow line shows. */
+const PIECE = 64 << 10;
 
 /**
  * closeLinger bounds how long close waits for the sender to close its side
@@ -55,16 +76,34 @@ export interface Progress {
  */
 const CLOSE_LINGER_MS = 5000;
 
+/** within settles as p does, or fails with a ConnectionLost after ms. */
+async function within<T>(p: Promise<T>, ms: number): Promise<T> {
+  if (!Number.isFinite(ms)) return p;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new ConnectionLost("the sender went quiet")), ms);
+  });
+  try {
+    return await Promise.race([p, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Session drives one connection to a sender. */
 export class Session {
   private reader: FrameReader;
   private closed = false;
+  /** How long a read may take. */
+  private patience = QUIET_MS;
+  /** Hears how much of the frame being read has arrived. */
+  private arriving: ((held: number) => void) | undefined;
 
-  private constructor(
-    private stream: Stream,
-    reader: FrameReader,
-  ) {
-    this.reader = reader;
+  private constructor(private stream: Stream) {
+    this.reader = new FrameReader(
+      { read: () => within(stream.read(), this.patience) },
+      (held) => this.arriving?.(held),
+    );
   }
 
   /**
@@ -76,36 +115,57 @@ export class Session {
    * works, but drops to a weaker application-level binding.
    */
   static async open(stream: Stream, secret: Uint8Array, peerKey: Uint8Array): Promise<Session> {
-    const s = new Session(stream, new FrameReader(stream));
-    await writeFrame(stream, T_HELLO, encodeHello(VERSION, secret, peerKey));
-
-    const f = await s.expect();
-    if (f.type === T_ERR) {
-      throw new Error(`The sender rejected this invitation: ${decodeErr(f.payload)}`);
-    }
-    if (f.type !== T_OK) {
-      throw new Error(`Unexpected reply to HELLO: ${frameName(f.type)}`);
-    }
+    const s = new Session(stream);
+    await s.write(T_HELLO, encodeHello(VERSION, secret, peerKey));
+    s.want(await s.reply(), T_OK);
     return s;
   }
 
-  private async expect() {
-    const f = await this.reader.next();
-    if (f === null) {
-      throw new Error("The sender closed the connection. It may have exited or expired.");
+  /** write sends one frame, telling onSent how much of it has gone. */
+  private async write(type: number, payload?: Uint8Array, onSent?: Progress): Promise<void> {
+    const write = async (b: Uint8Array) => {
+      for (let at = 0; at < b.length; at += PIECE) {
+        await within(this.stream.write(b.subarray(at, at + PIECE)), QUIET_MS);
+        onSent?.(Math.min(at + PIECE, b.length));
+      }
+    };
+    try {
+      await writeFrame({ write }, type, payload);
+    } catch (e) {
+      throw e instanceof ConnectionLost ? e : new ConnectionLost();
+    }
+  }
+
+  /** reply waits for the next frame. */
+  private async reply(): Promise<Frame> {
+    let f: Frame | null;
+    try {
+      f = await this.reader.next();
+    } catch (e) {
+      // What a stream breaks with is the transport's business. A frame that
+      // breaks the protocol is not a connection to try again.
+      if (e instanceof ProtocolError && !(e instanceof Truncated)) throw e;
+      if (e instanceof ConnectionLost) throw e;
+      const closed = e instanceof Truncated || /reset by peer/.test(String(e));
+      throw new ConnectionLost(undefined, closed);
+    }
+    if (f === null) throw new ConnectionLost("the sender closed the connection", true);
+    return f;
+  }
+
+  /** want checks that a reply is of the type the request calls for. */
+  private want(f: Frame, type: number): Frame {
+    if (f.type === T_ERR) throw new Refused(decodeErr(f.payload));
+    if (f.type !== type) {
+      throw new ProtocolError(`the sender answered with ${frameName(f.type)}, not ${frameName(type)}`);
     }
     return f;
   }
 
   /** manifest fetches what the session is offering or accepting. */
   async manifest(): Promise<Manifest> {
-    await writeFrame(this.stream, T_MANIFEST);
-    const f = await this.expect();
-    if (f.type === T_ERR) throw new Error(decodeErr(f.payload));
-    if (f.type !== T_MANIFEST_RES) {
-      throw new Error(`Unexpected reply to MANIFEST: ${frameName(f.type)}`);
-    }
-    return parseManifest(f.payload);
+    await this.write(T_MANIFEST);
+    return parseManifest(this.want(await this.reply(), T_MANIFEST_RES).payload);
   }
 
   /**
@@ -118,6 +178,9 @@ export class Session {
    * chunks are fetched in one request, because a request per chunk would cap
    * throughput at one chunk per round trip, which over a relay is far below
    * the link's capacity.
+   *
+   * onProgress counts a chunk as it arrives, before it has been checked, and
+   * present only once it is safe.
    */
   async download(
     m: Manifest,
@@ -134,92 +197,68 @@ export class Session {
     for (let i = 0; i < total; i++) {
       if (present[i]) done += chunkRange(f, i).length;
     }
-    onProgress?.(f.name, done, f.size);
+    onProgress?.(done);
 
     for (const run of runsOf(present)) {
       const start = chunkRange(f, run.first);
       const end = chunkRange(f, run.last);
       const length = end.offset + end.length - start.offset;
 
-      await writeFrame(this.stream, T_GET, encodeGet(fileIndex, start.offset, length));
+      await this.write(T_GET, encodeGet(fileIndex, start.offset, length));
 
       let next = run.first;
       for (;;) {
-        const fr = await this.expect();
-        if (fr.type === T_ERR) {
-          throw new Error(`The sender refused the range: ${decodeErr(fr.payload)}`);
-        }
-        if (fr.type === T_END) {
-          if (next !== run.last + 1) {
-            throw new Error(
-              `The sender ended after ${next - run.first} of ${run.last - run.first + 1} chunks`,
-            );
-          }
-          break;
-        }
-        if (fr.type !== T_DATA) {
-          throw new Error(`Unexpected frame during a transfer: ${frameName(fr.type)}`);
-        }
-        if (next > run.last) throw new Error("The sender sent more data than was requested");
+        const want = next <= run.last ? chunkRange(f, next).length : 0;
+        this.arriving = (held) => onProgress?.(done + Math.min(held, want));
+        const fr = await this.reply().finally(() => (this.arriving = undefined));
+        if (fr.type === T_END && next === run.last + 1) break;
+        this.want(fr, T_DATA);
+        if (next > run.last) throw new ProtocolError("the sender sent more data than was requested");
 
-        const { length: want } = chunkRange(f, next);
         if (fr.payload.length !== want) {
-          throw new Error(`Chunk ${next} is ${fr.payload.length} bytes, expected ${want}`);
+          throw new ProtocolError(`chunk ${next} is ${fr.payload.length} bytes, want ${want}`);
         }
         if (hashChunk(fr.payload) !== f.chunks[next]) {
           // Not a tampering check -- the tunnel already guarantees integrity.
           // This catches a file that changed under the sender mid-transfer.
-          throw new Error(`Chunk ${next} failed its integrity check`);
+          throw new Refused("file changed while being sent");
         }
 
         await sink.writeChunk(next, fr.payload);
         present[next] = true;
         done += fr.payload.length;
-        onProgress?.(f.name, done, f.size);
+        onProgress?.(done);
         next++;
       }
     }
   }
 
-  /** upload sends a file to a sender running in receive mode. */
-  async upload(file: File, onProgress?: Progress): Promise<void> {
-    await writeFrame(this.stream, T_PUT_BEGIN, encodePutBegin(file.name, file.size));
+  /** upload sends a file, under name, to a sender running in receive mode. */
+  async upload(name: string, file: Blob, onProgress?: Progress): Promise<void> {
+    onProgress?.(0);
+    await this.write(T_PUT_BEGIN, encodePutBegin(name, file.size));
 
-    const reader = file.stream().getReader();
-    let sent = 0;
-    let pending = new Uint8Array(0);
+    // The sender answers once, when the file is in place, or as soon as it
+    // will not take it. Listening from the start is what lets a full disk at
+    // the other end be reported as one, and not as a dropped connection.
+    let early: Frame | undefined;
+    this.patience = Number.POSITIVE_INFINITY;
+    const answer = this.reply();
+    answer.then((f) => (early = f), () => {});
 
-    const flush = async (upTo: number) => {
-      while (pending.length >= upTo && pending.length > 0) {
-        const n = Math.min(pending.length, CHUNK_SIZE);
-        await writeFrame(this.stream, T_PUT_DATA, pending.slice(0, n));
-        pending = pending.slice(n);
-        sent += n;
-        onProgress?.(file.name, sent, file.size);
+    try {
+      for (let at = 0; at < file.size && !early; at += CHUNK_SIZE) {
+        const chunk = await readSlice(name, file, at);
+        await this.write(T_PUT_DATA, chunk, (n) => onProgress?.(at + Math.min(n, chunk.length)));
       }
-    };
-
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      const merged = new Uint8Array(pending.length + value.length);
-      merged.set(pending, 0);
-      merged.set(value, pending.length);
-      pending = merged;
-      await flush(CHUNK_SIZE);
+      if (!early) await this.write(T_PUT_END);
+    } catch (e) {
+      // A refusal may still be on its way in after the writes have failed.
+      if (e instanceof ConnectionLost) this.want(await within(answer, 500).catch(() => { throw e; }), T_OK);
+      throw e;
     }
-    await flush(1);
-
-    if (sent !== file.size) {
-      // The file changed size while being read. The sender would reject the
-      // PUT_END as short or long; say what happened instead.
-      throw new Error(`${file.name} changed size while being sent (${sent} of ${file.size} bytes)`);
-    }
-
-    await writeFrame(this.stream, T_PUT_END);
-    const f = await this.expect();
-    if (f.type === T_ERR) throw new Error(`The sender rejected the upload: ${decodeErr(f.payload)}`);
-    if (f.type !== T_OK) throw new Error(`Unexpected reply to PUT_END: ${frameName(f.type)}`);
+    this.want(await within(answer, STORE_MS), T_OK);
+    this.patience = QUIET_MS;
   }
 
   /**
@@ -232,7 +271,7 @@ export class Session {
   async done(): Promise<void> {
     if (this.closed) return;
     try {
-      await writeFrame(this.stream, T_DONE);
+      await this.write(T_DONE);
     } catch {
       /* the stream is gone; there is nobody left to tell */
     }
@@ -264,12 +303,37 @@ export class Session {
     } catch {
       // The stream may already be gone; the close below is what matters.
     }
+    await this.abandon();
+  }
+
+  /** abandon drops the connection at once, saying nothing. */
+  async abandon(): Promise<void> {
+    this.closed = true;
     try {
       await this.stream.close();
     } catch {
       /* already closed */
     }
   }
+}
+
+/**
+ * readSlice reads one chunk of a chosen file. The browser refuses once the
+ * file has changed since it was chosen, which is not the network's doing.
+ */
+async function readSlice(name: string, file: Blob, at: number): Promise<Uint8Array> {
+  const end = Math.min(at + CHUNK_SIZE, file.size);
+  try {
+    const b = new Uint8Array(await file.slice(at, end).arrayBuffer());
+    if (b.length === end - at) return b;
+  } catch {
+    /* said below */
+  }
+  throw new Problem(
+    "A file cannot be read any more",
+    `“${name}” was changed, moved or deleted after you chose it. Open the invitation again and choose it anew.`,
+    false,
+  );
 }
 
 interface Run {

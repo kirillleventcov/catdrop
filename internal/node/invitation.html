@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>A catdrop invitation</title>
+<style>
+  /* The ticket of the browser app (web/public/styles.css), on one page that
+     loads nothing. Keep the colours in step. */
+  :root {
+    color-scheme: light dark;
+    --desk: #eef2ef; --ink: #15201a; --ink-2: #4b5a52; --rule: #d3dbd5; --green: #285f44;
+    --ticket: #2f6f4f; --ticket-ink: #eef6f0; --ticket-ink-2: #c3dccb;
+    --perf: rgba(238, 246, 240, 0.5);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --desk: #111915; --ink: #e2e9e4; --ink-2: #a2b1a8; --rule: #26322c; --green: #8fd9b2;
+      --ticket: #d5e8db; --ticket-ink: #10301f; --ticket-ink-2: #3a5c48;
+      --perf: rgba(16, 48, 31, 0.4);
+    }
+  }
+  * { box-sizing: border-box; margin: 0; }
+  body {
+    max-width: 51rem; margin: 0 auto; padding: 1.5rem 1.25rem 3rem;
+    background: var(--desk); color: var(--ink);
+    font: 1rem/1.55 system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif;
+  }
+  header { margin-bottom: 3.5rem; font-size: 1.1rem; font-weight: 700; letter-spacing: -0.01em; }
+  main { display: grid; gap: 2.25rem; }
+  .ticket {
+    display: grid; grid-template-columns: minmax(0, 1fr) 12rem;
+    border-radius: 14px; background: var(--ticket); color: var(--ticket-ink);
+  }
+  .words { display: grid; gap: 0.75rem; padding: 1.75rem 2rem 1.9rem; }
+  .kind, .stub span { color: var(--ticket-ink-2); font-size: 0.86rem; font-weight: 560; }
+  h1 { max-width: 20ch; font-size: clamp(1.55rem, 4.2vw, 2.1rem); line-height: 1.15; letter-spacing: -0.022em; text-wrap: balance; }
+  .stub {
+    position: relative; display: flex; flex-direction: column; justify-content: end;
+    padding: 1.6rem; border-left: 2px dashed var(--perf);
+  }
+  .stub strong { font-size: 1.35rem; }
+  .stub::before, .stub::after {
+    content: ""; position: absolute; left: -0.95rem; width: 1.8rem; height: 1.8rem;
+    border-radius: 50%; background: var(--desk);
+  }
+  .stub::before { top: -0.9rem; }
+  .stub::after { bottom: -0.9rem; }
+  ol { display: grid; gap: 1rem; padding: 0; list-style: none; counter-reset: n; }
+  li { display: grid; grid-template-columns: 1.6rem minmax(0, 1fr); padding-top: 1rem; border-top: 1px solid var(--rule); counter-increment: n; }
+  li::before { content: counter(n); color: var(--ink-2); font-variant-numeric: tabular-nums; }
+  code { font: 0.92em ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+  .run { display: block; width: fit-content; max-width: 100%; margin-top: 0.5rem; padding: 0.5rem 0.75rem; border: 1px solid var(--rule); border-radius: 6px; overflow-wrap: anywhere; }
+  a { color: var(--green); }
+  footer { color: var(--ink-2); font-size: 0.9rem; }
+  @media (max-width: 40rem) {
+    header { margin-bottom: 2rem; }
+    .ticket { grid-template-columns: minmax(0, 1fr); }
+    .words { padding: 1.4rem 1.35rem 1.6rem; }
+    .stub { border-left: 0; border-top: 2px dashed var(--perf); padding: 1.35rem; }
+    .stub::before { top: -0.95rem; left: -0.9rem; }
+    .stub::after { top: -0.95rem; bottom: auto; left: auto; right: -0.9rem; }
+  }
+</style>
+<header>catdrop</header>
+<main>
+  <section class="ticket">
+    <div class="words">
+      <p class="kind">Invitation</p>
+      <h1>Somebody invited you to a file transfer</h1>
+      <p>It runs straight between their computer and yours. This site cannot
+      open the invitation in the browser, so it takes the catdrop program.</p>
+    </div>
+    <div class="stub"><strong>Unused</strong><span>Opening this page did not use it up</span></div>
+  </section>
+  <ol>
+    <li><div>Get catdrop, which is free software, from
+      <a href="https://github.com/kirillleventcov/catdrop" rel="noreferrer">github.com/kirillleventcov/catdrop</a>.</div></li>
+    <li><div>Copy the whole address of this page, with everything after the <code>#</code>.
+      That part is the key. It is not sent to this site, which cannot read it.</div></li>
+    <li><div>Run this in a terminal, with the address in place of the words in brackets, or
+      paste the address into <code>catdrop ui</code>.
+      <code class="run">catdrop get '&lt;the address&gt;'</code></div></li>
+  </ol>
+  <footer>Do it while catdrop is still running on their computer. The invitation ends with it.</footer>
+</main>

@@ -548,7 +548,7 @@ func TestWebApp(t *testing.T) {
 		if tc.accept != "" {
 			hdr["Accept-Encoding"] = tc.accept
 		}
-		r, body := fetch(t, c, http.MethodGet, base(n)+"/main.wasm", hdr)
+		r, body := fetch(t, c, http.MethodGet, base(n)+"/main.wasm?v=0123abcd", hdr)
 		if r.StatusCode != http.StatusOK || body != tc.body || r.Header.Get("Content-Encoding") != tc.encoding {
 			t.Errorf("Accept-Encoding %q: %d %q encoded %q", tc.accept, r.StatusCode, body, r.Header.Get("Content-Encoding"))
 		}
@@ -561,6 +561,15 @@ func TestWebApp(t *testing.T) {
 				t.Errorf("Accept-Encoding %q: %s is %q", tc.accept, k, got)
 			}
 		}
+	}
+	// Without the build's hash the address outlives the build, so it has to
+	// be checked again, which its ETag makes cheap.
+	r, _ := fetch(t, c, http.MethodGet, base(n)+"/main.wasm", nil)
+	if got := r.Header.Get("Cache-Control"); got != "public, no-cache" {
+		t.Errorf("/main.wasm without a hash: Cache-Control is %q", got)
+	}
+	if r, _ := fetch(t, c, http.MethodGet, base(n)+"/main.wasm", map[string]string{"If-None-Match": r.Header.Get("ETag")}); r.StatusCode != http.StatusNotModified {
+		t.Errorf("/main.wasm again with its ETag: %d", r.StatusCode)
 	}
 	// A variant missing from the directory falls through to the next.
 	os.Remove(filepath.Join(dir, "main.wasm.zst"))
