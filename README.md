@@ -7,31 +7,33 @@ person opens it with `catdrop get` or in a browser.
 
 ```sh
 $ catdrop send report.pdf
-catdrop: offering 1 file, 4.2 MiB in all
-catdrop: meeting the other side at node.example.org (public node node-example-org)
+· offering 1 file, 4.2 MB
+· meeting the other side at node.example.org (public node node-example-org)
+
 https://node.example.org/i/gL13Zuj-JucFAO9CCrgb7w#jHMXzbLtsVF5XPikM3JwO9OJvPKEf3iRgq2F5hvayeI
-catdrop: give that to exactly one person. They run: catdrop get '<link>', or open it in a browser
-catdrop: it works until 18:36, or until this command stops
-catdrop: this invitation now belongs to the first person to open it; anyone else who tries it is turned away
-catdrop: recipient 84ae18 connected
-catdrop: recipient 84ae18 has everything
-catdrop: done
+
+  Give that to exactly one person. They open it in a browser, or run
+    catdrop get '<link>'
+  It works until 18:36 (30 minutes from now), or until you press Ctrl-C.
+
+· this invitation now belongs to the first person to open it; anyone else who tries it is turned away
+· recipient 84ae18 connected
+✓ recipient 84ae18 has everything
+✓ done; the invitation has stopped working
 ```
 
 On the other machine:
 
 ```sh
 $ catdrop get 'https://node.example.org/i/gL13Zuj-JucFAO9CCrgb7w#jHMXzbLtsVF5XPikM3JwO9OJvPKEf3iRgq2F5hvayeI'
-catdrop: this link is now used up at the broker; opening it again on this machine still works until the transfer completes
-catdrop: the sender describes this as: 1 file, 4.2 MiB
-catdrop: connecting...
+· this link is used up now, but this machine can open it again until the transfer completes
+· the sender describes this as: 1 file, 4.2 MB
 
-Offered: 1 file, 4.2 MiB in all
-  report.pdf  (4.2 MiB)
+  report.pdf     4.2 MB
 
-Download into .? [y/N] y
-  saved report.pdf
-catdrop: done
+Save 1 file, 4.2 MB, to /home/you/Downloads? [y/N] y
+✓ report.pdf
+✓ done: 1 file, 4.2 MB, in /home/you/Downloads
 ```
 
 The two machines find each other through a *relay*, a server that passes
@@ -88,7 +90,8 @@ With nothing configured, `catdrop send` stops and tells you what it needs:
 
 ```sh
 $ catdrop send report.pdf
-catdrop: there is no relay to use. Add a registry of public nodes with 'catdrop nodes add <url>', or name a relay of your own with 'catdrop config set relay <hostname>'
+✗ there is no relay to use. Add a registry of public nodes with 'catdrop nodes add <url>', or name a
+  relay of your own with 'catdrop config set relay <hostname>'
 ```
 
 You have three ways forward.
@@ -99,7 +102,7 @@ list before saving it:
 
 ```sh
 $ catdrop nodes add 'https://nodes.example.org/nodes.json#regkey:sp9cNX0428TDaU5NiHWyTURJFkw4LijTZYQ-gpS0dmw'
-catdrop: added https://nodes.example.org/nodes.json, which lists 3 nodes
+✓ added https://nodes.example.org/nodes.json, which lists 3 nodes
 ```
 
 From then on `catdrop send` picks a nearby node by itself. Only the sender
@@ -165,11 +168,14 @@ exits once all three have finished:
 
 ```sh
 $ catdrop send --to=3 photos
-catdrop: offering 2 files, 2.0 MiB in all
-catdrop: meeting the other side at node.example.org (public node node-example-org)
+· offering 2 files, 2.1 MB
+· meeting the other side at node.example.org (public node node-example-org)
+
 https://node.example.org/i/_UFZt5NMcBW4ZrD68B48KQ#qsRThDuaED96_6ngAffLWn7p0j0XivJRYiSYwJ7xK9w
-catdrop: give that to up to 3 people. They run: catdrop get '<link>', or open it in a browser
-catdrop: it works until 18:36, or until this command stops
+
+  Give that to up to 3 people. They open it in a browser, or run
+    catdrop get '<link>'
+  It works until 18:36 (30 minutes from now), or until you press Ctrl-C.
 ```
 
 **Anyone.** `--anyone` serves whoever holds the invitation, with no limit,
@@ -179,17 +185,21 @@ the link after `#`:
 
 ```sh
 $ catdrop send --anyone --expire=6h talk.mp4
-catdrop: offering 1 file, 4.2 MiB in all
-catdrop: meeting the other side at node.example.org (public node node-example-org)
+· offering 1 file, 4.2 MB
+· meeting the other side at node.example.org (public node node-example-org)
+
 https://node.example.org/#catdrop1_eyJ2IjoxLCJ0b2tlbiI6InRjb21Gd1dDRHpLVTc3YW5fVlVBNGRKT1pGa...
-catdrop: give that to whoever you like: anyone who has it can use it. They run: catdrop get '<link>', or open it in a browser
-catdrop: it works until 00:06, or until this command stops
+
+  Give that to whoever you like: anyone who has it can use it. They open it in a browser, or run
+    catdrop get '<link>'
+  It works until 00:06 on Sat 26 Dec (6 hours from now), or until you press Ctrl-C.
 ```
 
 **Folders.** Name a folder and it is sent whole, keeping its structure.
 Symbolic links and anything else that is not a regular file are left out,
 and catdrop says so. `--pick` chooses files in the system's file dialog
-instead, and `--copy` also puts the invitation on the clipboard.
+instead. `--copy` also puts the invitation on the clipboard, and `--qr` draws
+the link as a QR code, to open it on a phone.
 
 **Named recipients.** If you know who you are sending to, the recipient runs
 `catdrop key` once and gives you the result:
@@ -197,7 +207,7 @@ instead, and `--copy` also puts the invitation on the clipboard.
 ```sh
 $ catdrop key
 nodekey:22cd488db2ece6b1c27a331fc9f31b25608f698ce27feb9d532401e42af6ac1d
-catdrop: give this to a sender so they can run: catdrop send --allow=<key> ...
+· give this to a sender so they can run: catdrop send --allow=<key> ...
 ```
 
 With `--allow=<key>,...` the invitation admits only those keys, from the very
@@ -213,10 +223,13 @@ else. Like `send`, it is for one person unless you pass `--to=N` or
 
 ```sh
 $ catdrop inbox --to=2 ~/incoming
+· meeting the other side at node.example.org (public node node-example-org)
+
 https://node.example.org/i/fBVY0KY6cB4IyHP6trWf4g#oGH6YmocPCPM4znX8JmWSQ3c3MhavgzpjEvN3p7cmsE
-catdrop: meeting the other side at node.example.org (public node node-example-org)
-catdrop: give that to up to 2 people. They run: catdrop put '<link>' <files>, or open it in a browser
-catdrop: it works until 18:37, or until this command stops
+
+  Give that to up to 2 people. They open it in a browser, or run
+    catdrop put '<link>' <files>
+  It works until 18:37 (30 minutes from now), or until you press Ctrl-C.
 ```
 
 Each visitor uploads files or folders with `catdrop put`, or picks them in the
@@ -224,26 +237,26 @@ browser:
 
 ```sh
 $ catdrop put 'https://node.example.org/i/fBVY0KY6cB4IyHP6trWf4g#oGH6YmocPCPM4znX8JmWSQ3c3MhavgzpjEvN3p7cmsE' photos report.pdf
-catdrop: connecting...
-  uploaded photos/2026/dog.jpg
-  uploaded photos/beach.jpg
-  uploaded report.pdf
-catdrop: done
+· this link is used up now, but this machine can open it again until the transfer completes
+✓ photos/2026/dog.jpg
+✓ photos/beach.jpg
+✓ report.pdf
+✓ done: 3 files uploaded
 ```
 
 and the inbox reports each file as it arrives:
 
 ```
-catdrop: 84ae18 connected
-catdrop: received /home/you/incoming/photos/2026/dog.jpg (878.9 KiB)
-catdrop: received /home/you/incoming/photos/beach.jpg (1.1 MiB)
-catdrop: received /home/you/incoming/report.pdf (4.2 MiB)
-catdrop: 84ae18 has finished uploading
-catdrop: this invitation now belongs to the first 2 people to open it; anyone else who tries it is turned away
-catdrop: fce1a0 connected
-catdrop: received /home/you/incoming/report (2).pdf (4.2 MiB)
-catdrop: fce1a0 has finished uploading
-catdrop: done
+· 84ae18 connected
+✓ /home/you/incoming/photos/2026/dog.jpg  900 kB
+✓ /home/you/incoming/photos/beach.jpg  1.2 MB
+✓ /home/you/incoming/report.pdf  4.2 MB
+✓ 84ae18 has finished uploading
+· this invitation now belongs to the first 2 people to open it; anyone else who tries it is turned away
+· fce1a0 connected
+✓ /home/you/incoming/report (2).pdf  4.2 MB
+✓ fce1a0 has finished uploading
+✓ done: received 4 files, 10.5 MB. The invitation has stopped working
 ```
 
 A file whose name is already taken is saved under a new one, as `report
@@ -274,22 +287,27 @@ The first time, catdrop creates a client identity (a key pair) in its
 settings folder. It is what lets you resume: a sender that has admitted you
 recognises the same key when you reconnect.
 
+**When the connection drops**, catdrop says so, makes it again by itself and
+goes on from where it was. Slowness is never taken for a lost connection,
+however bad it gets: only 45 seconds in which nothing at all arrives are.
+After three tries that get nowhere, or one if it was the sender who hung up,
+it gives up and keeps what has arrived. So a sender's laptop may sleep for
+about two minutes without anybody having to do anything.
+
 **Resuming.** Ctrl-C stops a download straight away and keeps what has
 arrived; a second Ctrl-C ends the process outright. Run the same command
 again to continue:
 
 ```sh
 $ catdrop get --yes '<link>'
-catdrop: reopening this invitation from the copy kept when it was first opened
-catdrop: the sender describes this as: 1 file, 381.5 MiB
-catdrop: connecting...
+· reopening this invitation from the copy kept when it was first opened
+· the sender describes this as: 1 file, 400 MB
 
-Offered: 1 file, 381.5 MiB in all
-  big.bin  (381.5 MiB)
+  big.bin     400 MB
 
-catdrop: resuming "big.bin": 360.0 MiB of 381.5 MiB already on disk
-  saved big.bin
-catdrop: done
+· resuming "big.bin": 377 MB of 400 MB already on disk
+✓ big.bin
+✓ done: 1 file, 400 MB, in /home/you/Downloads
 ```
 
 While a file is incomplete it is kept as `big.bin.part`, beside a small
@@ -322,9 +340,9 @@ to reconnect and continue, but a reload starts the transfer again. See
 
 ```sh
 $ catdrop ui
-catdrop: opened in your browser. If it did not appear, open:
-http://127.0.0.1:60317/#k=...
-Ctrl-C quits
+✓ opened in your browser. If it did not appear, open:
+  http://127.0.0.1:60317/#k=...
+  Ctrl-C quits
 ```
 
 `catdrop ui` is the same program with a window: it opens a page in your
@@ -391,8 +409,10 @@ the recipient, and the other way round. To make it the default, run
 A private transfer tells you what it is doing:
 
 ```
-catdrop: relay-only through hop-a.example.net:8443, hop-b.example.com:8443: the recipient is not told this machine's addresses, the relay and the broker see the last hop's, and only the first hop sees this machine's
-catdrop: meeting the other side at node.example.org (public node node-example-org)
+· relay-only through hop-a.example.net:8443, hop-b.example.com:8443: the recipient is not told this
+  machine's addresses, the relay and the broker see the last hop's, and only the first hop sees this
+  machine's
+· meeting the other side at node.example.org (public node node-example-org)
 ```
 
 **What it costs.** Every byte crosses two hops and the relay, so transfers are
@@ -405,8 +425,9 @@ few different operators), catdrop does not fail. It carries on with the first
 half alone and says so, on both sides:
 
 ```
-catdrop: WARNING: the registries do not list two hops run by different people, neither of them the relay's operator, so the relay will see this machine's IP address. The other side still will not.
-catdrop: relay-only: the recipient is not told this machine's addresses; the relay still sees its IP
+! the registries do not list two hops run by different people, neither of them the relay's operator, so
+  the relay will see this machine's IP address. The other side still will not
+· relay-only: the recipient is not told this machine's addresses; the relay still sees its IP
 ```
 
 The same happens when your relay is not one of the listed nodes, because
@@ -523,8 +544,8 @@ and backed up.
 ```sh
 $ catdrop registry keygen --out=registry.key
 regkey:sp9cNX0428TDaU5NiHWyTURJFkw4LijTZYQ-gpS0dmw
-catdrop: the private key is in registry.key; keep it offline and backed up
-catdrop: people trust your registry as: https://<where you serve it>#regkey:sp9cNX0428TDaU5NiHWyTURJFkw4LijTZYQ-gpS0dmw
+· the private key is in registry.key; keep it offline and backed up
+· people trust your registry as: https://<where you serve it>#regkey:sp9cNX0428TDaU5NiHWyTURJFkw4LijTZYQ-gpS0dmw
 ```
 
 Collect the entries operators send you into a JSON array, `nodes.json`:
@@ -540,9 +561,9 @@ Sign it, and publish the output at any HTTPS address:
 
 ```sh
 $ catdrop registry sign --key=registry.key --name='Example nodes' --out=registry.json nodes.json
-catdrop: signed 2 nodes, valid until 2027-01-15, for key regkey:sp9cNX0428TDaU5NiHWyTURJFkw4LijTZYQ-gpS0dmw
+✓ signed 2 nodes, valid until 2027-01-15, for key regkey:sp9cNX0428TDaU5NiHWyTURJFkw4LijTZYQ-gpS0dmw
 $ catdrop registry verify 'https://nodes.example.org/registry.json#regkey:sp9cNX0428TDaU5NiHWyTURJFkw4LijTZYQ-gpS0dmw'
-catdrop: "Example nodes" is signed by a key you gave, lists 2 nodes, and is valid until 2027-01-15
+✓ "Example nodes" is signed by a key you gave, lists 2 nodes, and is valid until 2027-01-15
 NAME   OPERATOR       WHERE  RELAY              HOP  SHORT LINKS
 ...
 ```
@@ -745,6 +766,7 @@ The flags shared by `send` and `inbox`:
 | `--allow` (send) | | Recipient keys to admit, and nobody else. |
 | `--pick` (send) | off | Choose files in the system's dialog. |
 | `--copy` | off | Also copy the invitation to the clipboard. |
+| `--qr` | off | Also draw the link as a QR code. |
 | `--hint` | file count and size | What the recipient sees before connecting. |
 | `--relay`, `--relay-region` | | A relay of your own, by hostname or as a DERP region file. |
 | `--broker` | the node's | Where to store a short link; `none` prints the whole invitation. |
@@ -846,6 +868,8 @@ internal/node/        catnode's servers
 internal/broker/      catnode's in-memory broker
 internal/config/      the settings file
 internal/desktop/     clipboard and file dialogs
+internal/human/       sizes, counts and times in words
+internal/qr/          QR codes
 internal/ui/          the app behind 'catdrop ui'
 internal/e2e/         end-to-end tests over a real tunnel
 wasm/                 browser client entry point

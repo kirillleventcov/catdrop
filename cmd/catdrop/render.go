@@ -5,11 +5,15 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/kirillleventcov/catdrop/internal/engine"
+	"github.com/kirillleventcov/catdrop/internal/human"
+	"github.com/kirillleventcov/catdrop/internal/qr"
 	"github.com/kirillleventcov/catdrop/internal/session"
 
 	"golang.org/x/term"
@@ -24,8 +28,12 @@ import (
 type renderer struct {
 	json bool
 	out  io.Writer // stdout
-	err  io.Writer // stderr
-	tty  bool      // stderr is a terminal, so a progress line can be redrawn
+	screen
+	// outTTY says stdout is the terminal too, so the invitation is being
+	// read off it, and is set apart from what is around it.
+	outTTY bool
+	// qr asks for the invitation as a QR code besides.
+	qr bool
 
 	mu    sync.Mutex
 	shown bool // a progress line is on screen
@@ -37,22 +45,27 @@ type renderer struct {
 	series string
 	start  time.Time
 	base   uint64
-	// width returns how many columns the terminal has.
-	width func() int
+
+	finished []string // the people who are done, by label
+
+	dropped bool // the connection dropped, and nothing has moved since
+
+	// What the transfer came to, for the line that sums it up.
+	sharing  bool   // this side gave out an invitation
+	offered  int    // files in the offer
+	offerLen uint64 // bytes in the offer
+	files    int    // files saved, received or uploaded so far
+	bytes    uint64 // bytes received into a drop box
+	savedTo  string // the folder a download went into
+	slow     *time.Timer
 }
 
 func newRenderer(jsonMode bool) *renderer {
 	return &renderer{
-		json: jsonMode,
-		out:  os.Stdout,
-		err:  os.Stderr,
-		tty:  term.IsTerminal(int(os.Stderr.Fd())),
-		width: func() int {
-			if w, _, err := term.GetSize(int(os.Stderr.Fd())); err == nil && w > 0 {
-				return w
-			}
-			return 80
-		},
+		json:   jsonMode,
+		out:    os.Stdout,
+		screen: stderr,
+		outTTY: term.IsTerminal(int(os.Stdout.Fd())),
 	}
 }
 
@@ -70,21 +83,21 @@ func (r *renderer) emit(ev engine.Event) {
 	r.human(ev)
 }
 
-// say writes one line to stderr, clearing any progress line first.
-func (r *renderer) say(format string, args ...any) {
+// say writes one message, clearing any progress line first.
+func (r *renderer) say(m mark, format string, args ...any) {
 	r.clearLocked()
-	fmt.Fprintf(r.err, "catdrop: "+format+"\n", args...)
+	r.screen.say(m, format, args...)
 }
 
-// plain writes one line to stderr with no prefix, for listings.
+// plain writes one line with nothing before it, for listings.
 func (r *renderer) plain(format string, args ...any) {
 	r.clearLocked()
-	fmt.Fprintf(r.err, format+"\n", args...)
+	fmt.Fprintf(r.w, format+"\n", args...)
 }
 
 func (r *renderer) clearLocked() {
 	if r.shown {
-		fmt.Fprint(r.err, "\r\033[K")
+		fmt.Fprint(r.w, "\r\033[K")
 		r.shown = false
 	}
 }
@@ -96,72 +109,83 @@ func (r *renderer) clear() {
 	r.clearLocked()
 }
 
+// transient writes a line that the next one replaces: something true only
+// for the moment.
+func (r *renderer) transient(text string) {
+	r.clearLocked()
+	fmt.Fprint(r.w, "  "+r.paint(dim, fit(text, max(0, r.width()-3))))
+	r.shown = true
+}
+
 func (r *renderer) human(ev engine.Event) {
 	// Everything a peer chose is made safe for a terminal before it is
 	// written: file names, the hint, and the peer's error text.
 	p := session.Printable
 
+	if r.slow != nil && ev.Event != engine.EvLog {
+		r.slow.Stop()
+		r.slow = nil
+	}
+
 	switch ev.Event {
 	case engine.EvLog:
 		if ev.Level == "warn" {
-			r.say("WARNING: %s", ev.Message)
+			r.say(markWarn, "%s", ev.Message)
 		} else {
-			r.say("%s", ev.Message)
+			r.say(markNote, "%s", ev.Message)
 		}
 
 	case engine.EvHashing:
 		r.progress("preparing:"+ev.File, "preparing "+p(ev.File), ev.Done, ev.Total)
 
 	case engine.EvOffer:
-		r.say("offering %s, %s in all", count(len(ev.Files), "file"), humanBytes(ev.TotalSize))
+		r.say(markNote, "offering %s, %s", human.Count(len(ev.Files), "file"), human.Bytes(ev.TotalSize))
 
 	case engine.EvNetwork:
 		// The engine explains the route in log events; nothing to add.
 
 	case engine.EvInvitation:
-		r.clearLocked()
-		fmt.Fprintln(r.out, ev.Invitation)
-		r.inbox = ev.Mode == "receive"
-		who := "exactly one person"
-		switch {
-		case ev.Anyone:
-			who = "whoever you like: anyone who has it can use it"
-		case ev.Recipients > 1:
-			who = fmt.Sprintf("up to %d people", ev.Recipients)
-		}
-		what, verb := "invitation", "get"
-		if strings.Contains(ev.Invitation, "://") {
-			what = "link"
-		}
-		if r.inbox {
-			verb = "put"
-		}
-		how := fmt.Sprintf("They run: catdrop %s '<%s>'", verb, what)
-		if r.inbox {
-			how += " <files>"
-		}
-		if what == "link" {
-			how += ", or open it in a browser"
-		}
-		r.say("give that to %s. %s", who, how)
-		if ev.ExpiresAt != 0 {
-			r.say("it works until %s, or until this command stops",
-				time.Unix(ev.ExpiresAt, 0).Format("15:04"))
-		}
+		r.invitation(ev)
 
 	case engine.EvPeer:
+		who := r.paint(bold, ev.Peer)
 		switch {
 		case ev.State == "connected" && r.inbox:
-			r.say("%s connected", ev.Peer)
+			r.say(markNote, "%s connected", who)
 		case ev.State == "connected":
-			r.say("recipient %s connected", ev.Peer)
+			r.say(markNote, "recipient %s connected", who)
 		case ev.State == "done" && r.inbox:
-			r.say("%s has finished uploading", ev.Peer)
+			r.finished = append(r.finished, ev.Peer)
+			r.say(markDone, "%s has finished uploading", who)
 		case ev.State == "done":
-			r.say("recipient %s has everything", ev.Peer)
+			r.finished = append(r.finished, ev.Peer)
+			r.say(markDone, "recipient %s has everything", who)
+		case ev.State == "gone" && !slices.Contains(r.finished, ev.Peer) && r.inbox:
+			r.say(markNote, "%s has disconnected, and can come back while this is running", who)
+		case ev.State == "gone" && !slices.Contains(r.finished, ev.Peer):
+			r.say(markNote, "recipient %s has disconnected before having everything, and can come back while this is running", who)
+		}
+
+	case engine.EvStalled:
+		if r.tty {
+			r.transient("nothing has come through for a few seconds; waiting…")
+		}
+
+	case engine.EvReconnecting:
+		if !r.dropped { // each further try says it again
+			r.say(markWarn, "the connection dropped; reaching the other side again")
+		}
+		r.dropped = true
+		if r.tty {
+			r.transient("reconnecting…")
 		}
 
 	case engine.EvProgress:
+		if r.dropped {
+			r.dropped = false
+			r.series = "" // the pause says nothing about the speed
+			r.say(markNote, "connected again")
+		}
 		switch {
 		case ev.Peer != "" && ev.File != "":
 			// A drop box, taking one file from one person.
@@ -177,52 +201,243 @@ func (r *renderer) human(ev engine.Event) {
 		}
 
 	case engine.EvReceived:
-		r.say("received %s (%s)", p(ev.Path), humanBytes(ev.Total))
+		r.files++
+		r.bytes += ev.Total
+		if r.tty {
+			r.say(markDone, "%s  %s", p(tidyPath(ev.Path)), r.paint(dim, human.Bytes(ev.Total)))
+		} else {
+			r.say(markDone, "received %s (%s)", p(ev.Path), human.Bytes(ev.Total))
+		}
 
 	case engine.EvOpened:
 		if ev.Hint != "" {
-			r.say("the sender describes this as: %s", p(ev.Hint))
+			r.say(markNote, "the sender describes this as: %s", p(ev.Hint))
 		}
 
 	case engine.EvConnecting:
-		r.say("connecting...")
+		if !r.tty {
+			r.say(markNote, "connecting...")
+			return
+		}
+		r.transient("connecting…")
+		// A sender that has stopped never answers, and it takes a while
+		// to be sure of that. Say so before it looks like a hang.
+		r.slow = time.AfterFunc(5*time.Second, func() {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			if r.slow != nil {
+				r.transient("still connecting… no answer yet; the other side may have stopped")
+			}
+		})
 
 	case engine.EvManifest:
 		if ev.Mode != "send" {
 			return
 		}
-		r.plain("\nOffered: %s, %s in all", count(len(ev.Files), "file"), humanBytes(ev.TotalSize))
-		for _, f := range ev.Files {
-			r.plain("  %s  (%s)", p(f.Name), humanBytes(f.Size))
-		}
-		r.plain("")
+		r.offered, r.offerLen = len(ev.Files), ev.TotalSize
+		r.listing(ev.Files, false)
 
 	case engine.EvSaved:
-		r.plain("  saved %s", p(ev.Path))
+		r.files++
+		r.savedTo = cutName(ev.Path, ev.File)
+		switch {
+		case !r.tty:
+			r.plain("  saved %s", p(ev.Path))
+		case r.offered <= listed: // more than that, the last line counts them
+			// Within the folder the last line names.
+			name, err := filepath.Rel(r.savedTo, ev.Path)
+			if err != nil {
+				name = ev.Path
+			}
+			r.say(markDone, "%s", p(name))
+		}
 
 	case engine.EvUploaded:
-		r.plain("  uploaded %s", p(ev.File))
+		r.files++
+		if r.tty {
+			r.say(markDone, "%s", p(ev.File))
+		} else {
+			r.plain("  uploaded %s", p(ev.File))
+		}
 
 	case engine.EvEnd:
 		r.clearLocked()
 		switch ev.Reason {
 		case engine.ReasonComplete:
-			r.say("done")
+			r.say(markDone, "done%s", r.summary())
 		case engine.ReasonExpired:
 			if ev.Message != "" {
-				r.say("%s; it has stopped working", ev.Message)
+				r.say(markFail, "%s; it has stopped working", ev.Message)
 			} else {
-				r.say("expired; the invitation has stopped working")
+				r.say(markNote, "expired; the invitation has stopped working")
 			}
 		case engine.ReasonInterrupted:
 			if ev.Message != "" {
-				r.say("%s", ev.Message)
+				r.say(markNote, "%s", ev.Message)
 			} else {
-				r.say("stopped; the invitation has stopped working")
+				r.say(markNote, "stopped; the invitation has stopped working")
 			}
 		}
 		// ReasonError is printed by main, from the error returned.
 	}
+}
+
+// summary says what a finished transfer came to.
+func (r *renderer) summary() string {
+	switch {
+	case r.sharing && r.files > 0:
+		return fmt.Sprintf(": received %s, %s. The invitation has stopped working", human.Count(r.files, "file"), human.Bytes(r.bytes))
+	case r.sharing:
+		return "; the invitation has stopped working"
+	case r.files > 0 && r.offered > 0 && r.savedTo != "":
+		return fmt.Sprintf(": %s, %s, in %s", human.Count(r.files, "file"), human.Bytes(r.offerLen), session.Printable(tidyPath(r.savedTo)))
+	case r.files > 0:
+		return fmt.Sprintf(": %s uploaded", human.Count(r.files, "file"))
+	}
+	return ""
+}
+
+// cutName takes the name a file was offered under off the end of the path it
+// was saved at, which leaves the folder the whole download went into. A file
+// saved under another name, because its own was taken, leaves its folder.
+func cutName(path, name string) string {
+	if dir, ok := strings.CutSuffix(path, filepath.FromSlash(name)); ok {
+		if dir == "" {
+			return "."
+		}
+		return dir
+	}
+	dir := filepath.Dir(path)
+	for range strings.Count(name, "/") {
+		dir = filepath.Dir(dir)
+	}
+	return dir
+}
+
+// invitation hands over the invitation, and says what to do with it.
+func (r *renderer) invitation(ev engine.Event) {
+	r.clearLocked()
+	r.sharing = true
+	r.inbox = ev.Mode == "receive"
+	apart := r.tty && r.outTTY
+	if apart {
+		fmt.Fprintln(r.w)
+		fmt.Fprintln(r.out, r.paint(bold, ev.Invitation))
+		fmt.Fprintln(r.w)
+	} else {
+		fmt.Fprintln(r.out, ev.Invitation)
+	}
+
+	link := strings.Contains(ev.Invitation, "://")
+	who := "exactly one person"
+	switch {
+	case ev.Anyone:
+		who = "whoever you like: anyone who has it can use it"
+	case ev.Recipients > 1:
+		who = fmt.Sprintf("up to %d people", ev.Recipients)
+	}
+	what, verb, files := "invitation", "get", ""
+	if link {
+		what = "link"
+	}
+	if r.inbox {
+		verb, files = "put", " <files>"
+	}
+	command := fmt.Sprintf("catdrop %s '<%s>'%s", verb, what, files)
+	until := time.Unix(ev.ExpiresAt, 0)
+
+	if r.qr {
+		r.code(ev.Invitation, link)
+	}
+	if !r.tty {
+		how := "They run: " + command
+		if link {
+			how += ", or open it in a browser"
+		}
+		r.say(markNote, "give that to %s. %s", who, how)
+		if ev.ExpiresAt != 0 {
+			r.say(markNote, "it works until %s, or until this command stops", clock(until, time.Now()))
+		}
+		return
+	}
+	how := "They run"
+	if link {
+		how = "They open it in a browser, or run"
+	}
+	r.say(markNone, "Give that to %s. %s", who, how)
+	r.plain("    %s", r.paint(bold, command))
+	if ev.ExpiresAt != 0 {
+		r.say(markNone, "It works until %s (%s from now), or until you press Ctrl-C.",
+			clock(until, time.Now()), human.Duration(time.Until(until).Round(time.Minute)))
+	}
+	r.plain("")
+}
+
+// code draws the invitation as a QR code, or says why there is none.
+func (r *renderer) code(invitation string, link bool) {
+	if !r.tty {
+		r.say(markWarn, "a QR code needs a terminal to be drawn on")
+		return
+	}
+	if !link {
+		r.say(markWarn, "no QR code: a phone opens a link, and with no node or broker to serve one this invitation is not a link")
+		return
+	}
+	c, err := qr.Encode(invitation, qr.Low)
+	switch {
+	case err != nil:
+		r.say(markWarn, "no QR code: the invitation is %v", err)
+	case c.Width() > r.width():
+		r.say(markWarn, "no QR code: it needs a window at least %d columns wide, and this one has %d", c.Width(), r.width())
+	default:
+		fmt.Fprintln(r.w, c.Terminal())
+	}
+}
+
+// clock writes a time of day, and the day as well unless it is today.
+func clock(t, now time.Time) string {
+	y1, d1 := t.Year(), t.YearDay()
+	if y2, d2 := now.Year(), now.YearDay(); y1 == y2 && d1 == d2 {
+		return t.Format("15:04")
+	}
+	return t.Format("15:04 on Mon 2 Jan")
+}
+
+// listed is how many files of an offer are listed on a terminal before the
+// rest are counted instead. An offer of thousands would otherwise scroll its
+// own summary, and the question about it, out of sight.
+const listed = 24
+
+// listing shows what is on offer. whole lists every file, however many.
+func (r *renderer) listing(files []engine.FileInfo, whole bool) {
+	p := session.Printable
+	if !r.tty {
+		r.plain("\nOffered: %s, %s in all", human.Count(len(files), "file"), human.Bytes(r.offerLen))
+		for _, f := range files {
+			r.plain("  %s  (%s)", p(f.Name), human.Bytes(f.Size))
+		}
+		r.plain("")
+		return
+	}
+	shown := files
+	if !whole && len(files) > listed {
+		shown = files[:listed-4]
+	}
+	// One column for the names, as wide as the widest or as fits.
+	const sizeCells = 9
+	wide := 0
+	for _, f := range shown {
+		wide = max(wide, cells(p(f.Name)))
+	}
+	wide = max(8, min(wide, r.width()-1-2-2-sizeCells))
+	r.plain("")
+	for _, f := range shown {
+		r.plain("  %s  %s", pad(fit(p(f.Name), wide), wide), r.paint(dim, fmt.Sprintf("%*s", sizeCells, human.Bytes(f.Size))))
+	}
+	if rest := len(files) - len(shown); rest > 0 {
+		r.plain("  %s", r.paint(dim, fmt.Sprintf("and %d more", rest)))
+	}
+	r.plain("")
 }
 
 // progress redraws the one-line indicator: what is moving, a bar, how much,
@@ -242,10 +457,10 @@ func (r *renderer) progress(series, subject string, done, total uint64) {
 	if total > 0 {
 		frac = min(1, float64(done)/float64(total))
 	}
-	tail := fmt.Sprintf("%3.0f%%  %s of %s", frac*100, humanBytes(done), humanBytes(total))
+	tail := fmt.Sprintf("%3.0f%%  %s of %s", frac*100, human.Bytes(done), human.Bytes(total))
 	if elapsed := now.Sub(r.start).Seconds(); elapsed > 1 && done > r.base && done < total {
 		rate := float64(done-r.base) / elapsed
-		tail += fmt.Sprintf("  %s/s  %s left", humanBytes(uint64(rate)), humanDuration(float64(total-done)/rate))
+		tail += fmt.Sprintf("  %s/s  %s left", human.Bytes(uint64(rate)), humanDuration(float64(total-done)/rate))
 	}
 
 	// Two spaces lead the line, two separate each part, and the last column
@@ -256,34 +471,22 @@ func (r *renderer) progress(series, subject string, done, total uint64) {
 	line := "  "
 	switch {
 	case room >= barWidth+2+6:
-		line += fit(subject, room-barWidth-2) + "  " + bar(frac, barWidth) + "  " + tail
+		full, empty := bar(frac, barWidth)
+		line += fit(subject, room-barWidth-2) + "  " + r.paint(green, full) + r.paint(dim, empty) + "  " + tail
 	case room >= 8:
 		line += fit(subject, room) + "  " + tail
 	default:
 		line += fit(tail, max(0, width-2))
 	}
-	fmt.Fprint(r.err, "\r\033[K"+line)
+	fmt.Fprint(r.w, "\r\033[K"+line)
 	r.shown = true
 }
 
-// bar draws a progress bar n cells wide.
-func bar(frac float64, n int) string {
-	full := int(frac*float64(n) + 0.5)
-	return strings.Repeat("█", full) + strings.Repeat("░", n-full)
-}
-
-// fit shortens s to at most n cells by cutting out its middle, which for a
-// path keeps both the folder it starts in and the file's own name in view.
-func fit(s string, n int) string {
-	rs := []rune(s)
-	if len(rs) <= n {
-		return s
-	}
-	if n <= 1 {
-		return string(rs[:max(0, n)])
-	}
-	head := (n - 1) / 2
-	return string(rs[:head]) + "…" + string(rs[len(rs)-(n-1-head):])
+// bar draws a progress bar n cells wide, in two parts: what is done and what
+// is left.
+func bar(frac float64, n int) (full, empty string) {
+	k := int(frac*float64(n) + 0.5)
+	return strings.Repeat("█", k), strings.Repeat("░", n-k)
 }
 
 // humanDuration phrases how long is left, roughly: nobody needs the seconds
@@ -299,25 +502,4 @@ func humanDuration(seconds float64) string {
 	default:
 		return fmt.Sprintf("%dh %02dm", int(d.Hours()), int(d.Minutes())%60)
 	}
-}
-
-// count phrases a number of things: "1 file", "3 files".
-func count(n int, thing string) string {
-	if n == 1 {
-		return "1 " + thing
-	}
-	return fmt.Sprintf("%d %ss", n, thing)
-}
-
-func humanBytes(n uint64) string {
-	const unit = 1024
-	if n < unit {
-		return fmt.Sprintf("%d B", n)
-	}
-	div, exp := uint64(unit), 0
-	for v := n / unit; v >= unit && exp < 4; v /= unit {
-		div *= unit
-		exp++
-	}
-	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTP"[exp])
 }

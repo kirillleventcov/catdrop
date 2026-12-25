@@ -35,15 +35,7 @@ func cmdConfig(args []string) error {
 	}
 	switch args[0] {
 	case "show":
-		fmt.Fprintf(os.Stderr, "catdrop: settings in %s\n\n", path)
-		for _, k := range config.Keys() {
-			v, _ := cfg.Get(k)
-			if v == "" {
-				v = "(not set)"
-			}
-			fmt.Printf("%-13s %s\n", k, v)
-			fmt.Fprintf(os.Stderr, "%-13s   %s\n", "", config.Help(k))
-		}
+		showConfig(newScreen(os.Stdout), cfg, path)
 		return nil
 
 	case "path":
@@ -78,12 +70,44 @@ func cmdConfig(args []string) error {
 		}
 		v, _ := cfg.Get(args[1])
 		if v == "" {
-			v = "(not set)"
+			v = notSet
 		}
-		fmt.Fprintf(os.Stderr, "catdrop: %s is now %s\n", args[1], v)
+		done("%s is now %s", args[1], v)
 		return nil
 
 	default:
 		return usageErr("config", "unknown config command %q", args[0])
+	}
+}
+
+const notSet = "(not set)"
+
+// showConfig lists every setting: with what each is for when a person is
+// reading, and one to a line when something else is.
+func showConfig(s screen, cfg *config.Config, path string) {
+	wide := 0
+	for _, k := range config.Keys() {
+		wide = max(wide, len(k))
+	}
+	if s.tty {
+		fmt.Fprintf(s.w, "%s\n\n", s.paint(dim, "Settings in "+tidyPath(path)))
+	}
+	for _, k := range config.Keys() {
+		v, _ := cfg.Get(k)
+		style := green
+		if v == "" {
+			v, style = notSet, dim
+		}
+		if !s.tty {
+			fmt.Fprintf(s.w, "%s  %s\n", pad(k, wide), v)
+			continue
+		}
+		fmt.Fprintf(s.w, "%s  %s\n", s.paint(bold, pad(k, wide)), s.paint(style, v))
+		for _, line := range wrap(config.Help(k), min(s.width(), 90)-wide-3) {
+			fmt.Fprintf(s.w, "%s  %s\n", pad("", wide), s.paint(dim, line))
+		}
+	}
+	if s.tty {
+		fmt.Fprintf(s.w, "\n%s\n", s.paint(dim, "Change one with: catdrop config set <name> <value>"))
 	}
 }

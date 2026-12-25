@@ -72,24 +72,24 @@ func cmdUI(args []string) error {
 	url := srv.URL()
 	if *noOpen {
 		fmt.Println(url)
-		fmt.Fprintln(os.Stderr, "catdrop: open that address in your browser; it works on this machine only. Ctrl-C quits")
+		note("open that address in your browser; it works on this machine only. Ctrl-C quits")
 	} else {
 		octx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		err := desktop.OpenURL(octx, url)
 		cancel()
 		if err != nil {
 			fmt.Println(url)
-			fmt.Fprintln(os.Stderr, "catdrop: could not open the browser; open that address in it. Ctrl-C quits")
+			warn("could not open the browser; open that address in it. Ctrl-C quits")
 		} else {
-			fmt.Fprintf(os.Stderr, "catdrop: opened in your browser. If it did not appear, open:\n%s\nCtrl-C quits\n", url)
+			done("opened in your browser. If it did not appear, open:\n%s\nCtrl-C quits", url)
 		}
 	}
 	err = srv.Run(ctx)
 	switch {
 	case ctx.Err() != nil:
-		fmt.Fprintln(os.Stderr, "catdrop: stopped every transfer; the invitations no longer work")
+		note("stopped every transfer; the invitations no longer work")
 	case err == nil:
-		fmt.Fprintln(os.Stderr, "catdrop: quit, since the page was closed and nothing was being sent or received")
+		note("quit, since the page was closed and nothing was being sent or received")
 	}
 	return err
 }

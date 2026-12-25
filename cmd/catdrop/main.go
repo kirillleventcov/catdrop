@@ -62,7 +62,7 @@ func main() {
 				Message: strings.Join(strings.Fields(msg), " "), Code: engine.CodeOf(err)})
 			fmt.Println(string(b))
 		}
-		fmt.Fprintf(os.Stderr, "catdrop: %s\n", msg)
+		stderr.say(markFail, "%s", msg)
 		os.Exit(1)
 	}
 }
@@ -125,7 +125,7 @@ func run(args []string) error {
 // and where the full description is, and leaves the description itself out:
 // forty lines of flags bury the one line that matters.
 func usageErr(cmd, format string, args ...any) error {
-	return fmt.Errorf(format+"\n         'catdrop %s --help' has the details", append(args, cmd)...)
+	return fmt.Errorf(format+"\n'catdrop %s --help' has the details", append(args, cmd)...)
 }
 
 // interruptible returns a context that Ctrl-C or SIGTERM cancels, so a

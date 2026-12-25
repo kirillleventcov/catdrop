@@ -5,7 +5,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"os"
 	"time"
 
 	"github.com/kirillleventcov/catdrop/internal/desktop"
@@ -23,7 +22,8 @@ Examples:
   catdrop send report.pdf                    for one person
   catdrop send --to=3 photos/                for the first three people to open it
   catdrop send --anyone --expire=6h talk.mp4 for anyone who gets the link, for six hours
-  catdrop send --private report.pdf          without telling the recipient your IP address`
+  catdrop send --private report.pdf          without telling the recipient your IP address
+  catdrop send --qr report.pdf               with a code to open on a phone`
 
 const inboxUsage = `catdrop inbox accepts files instead of offering them: it prints an invitation,
 and whoever holds it can put files into the folder, and nothing else.
@@ -44,6 +44,7 @@ type shareFlags struct {
 	iUnder   bool
 	ttl      time.Duration
 	copy     bool
+	qr       bool
 	control  bool
 }
 
@@ -57,6 +58,7 @@ func (s *shareFlags) register(fs *flag.FlagSet) {
 	fs.BoolVar(&s.iUnder, "i-understand-saved-keys", false, "required with --identity: acknowledge that a saved key makes the address reusable across runs")
 	fs.DurationVar(&s.ttl, "ttl", 0, "how long a short link stays at the broker; by default, as long as --expire")
 	fs.BoolVar(&s.copy, "copy", false, "also copy the invitation to the clipboard")
+	fs.BoolVar(&s.qr, "qr", false, "also draw the link as a QR code, to open it on a phone")
 	fs.BoolVar(&s.control, "control", false, "for programs driving catdrop: read instructions from stdin, and stop when it closes")
 }
 
@@ -97,6 +99,7 @@ func (s *shareFlags) options() (engine.ShareOptions, error) {
 // run serves until done, showing events as they come.
 func (s *shareFlags) run(o engine.ShareOptions) error {
 	r := newRenderer(s.jsonMode)
+	r.qr = s.qr
 	o.Emit = func(ev engine.Event) {
 		r.emit(ev)
 		if ev.Event == engine.EvInvitation && s.copy {
@@ -105,7 +108,7 @@ func (s *shareFlags) run(o engine.ShareOptions) error {
 			if err := desktop.Copy(cctx, ev.Invitation); err != nil {
 				r.emit(engine.Event{Event: engine.EvLog, Level: "warn", Message: "could not copy the invitation to the clipboard: " + err.Error()})
 			} else {
-				r.emit(engine.Event{Event: engine.EvLog, Level: "info", Message: "copied to the clipboard"})
+				r.emit(engine.Event{Event: engine.EvLog, Level: "info", Message: "the invitation is on the clipboard"})
 			}
 		}
 	}
@@ -228,9 +231,9 @@ func cmdKey(args []string) error {
 		return err
 	}
 	if created {
-		fmt.Fprintf(os.Stderr, "catdrop: created a new client identity at %s\n", *identity)
+		note("created a new client identity at %s", *identity)
 	}
 	fmt.Println(id.PeerKey())
-	fmt.Fprintln(os.Stderr, "catdrop: give this to a sender so they can run: catdrop send --allow=<key> ...")
+	note("give this to a sender so they can run: catdrop send --allow=<key> ...")
 	return nil
 }

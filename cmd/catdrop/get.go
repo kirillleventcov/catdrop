@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/kirillleventcov/catdrop/internal/engine"
+	"github.com/kirillleventcov/catdrop/internal/human"
 )
 
 const getUsage = `catdrop get opens an invitation and downloads what it offers. An interrupted
@@ -19,13 +20,21 @@ Usage:
 
 An invitation is a link, including everything after its '#', or a catdrop1_
 string. Quote it. Give '-' to read it from the CATDROP_INVITATION environment
-variable instead, which keeps it off the command line. The folder defaults to the saved download-dir, or the
-current directory.`
+variable instead, which keeps it off the command line.
+
+The folder defaults to the saved download-dir, or the current directory.
+
+Examples:
+  catdrop get 'https://node.example/i/...#...'            shows what it is, and asks
+  catdrop get --yes 'https://node.example/i/...#...' ~/in  into a folder, without asking`
 
 const putUsage = `catdrop put uploads files and folders into someone's inbox.
 
 Usage:
-  catdrop put [flags] <invitation> <file or folder>...`
+  catdrop put [flags] <invitation> <file or folder>...
+
+Examples:
+  catdrop put 'https://node.example/i/...#...' report.pdf photos/`
 
 // openFlags is the flags 'get' and 'put' share.
 type openFlags struct {
@@ -129,8 +138,7 @@ func cmdGet(args []string) error {
 				}
 			}
 		default:
-			r.clear()
-			return dir, confirm(ctx, "Download into "+dir+"?")
+			return dir, r.approve(ctx, offer, total, dir)
 		}
 	}
 	err = engine.Receive(ctx, o, decide)
@@ -163,23 +171,67 @@ func cmdPut(args []string) error {
 	return reported(err, g.jsonMode, ctx)
 }
 
-// confirm asks a yes/no question, and answers no if ctx ends first: a read
-// from the terminal cannot be interrupted, so it would otherwise swallow
+// approve asks whether to download what is on offer. The answer is no unless
+// it is yes: also when there is nobody to give one.
+func (r *renderer) approve(ctx context.Context, offer []engine.FileInfo, total uint64, dir string) bool {
+	r.clear()
+	question := fmt.Sprintf("Save %s, %s, to %s?", human.Count(len(offer), "file"), human.Bytes(total), tidyPath(dir))
+	choices := "[y/N]"
+	if r.tty && len(offer) > listed {
+		choices = "[y/N, or l to list them all]"
+	}
+	for {
+		fmt.Fprintf(r.w, "%s %s ", r.paint(bold, question), choices)
+		answer, err := readAnswer(ctx)
+		switch {
+		case ctx.Err() != nil:
+			fmt.Fprintln(r.w)
+			return false
+		case answer == "" && err != nil:
+			// The end of input, not somebody pressing Enter.
+			fmt.Fprintln(r.w)
+			r.screen.say(markWarn, "there is nobody here to ask; to download without asking, pass --yes")
+			return false
+		case (answer == "l" || answer == "list") && len(offer) > listed:
+			r.listing(offer, true)
+		default:
+			return answer == "y" || answer == "yes"
+		}
+	}
+}
+
+// readAnswer reads a line from the terminal, or gives up when ctx ends: a
+// read from the terminal cannot be interrupted, so it would otherwise swallow
 // Ctrl-C until Enter was pressed.
-func confirm(ctx context.Context, prompt string) bool {
-	fmt.Fprintf(os.Stderr, "%s [y/N] ", prompt)
-	answers := make(chan string, 1)
+func readAnswer(ctx context.Context) (string, error) {
+	type line struct {
+		text string
+		err  error
+	}
+	ch := make(chan line, 1)
 	go func() {
-		var answer string
-		fmt.Scanln(&answer)
-		answers <- answer
+		// One byte at a time, so that nothing after this line is taken.
+		var b []byte
+		var c [1]byte
+		for {
+			n, err := os.Stdin.Read(c[:])
+			if n == 1 && c[0] == '\n' {
+				ch <- line{string(b), nil}
+				return
+			}
+			if n == 1 {
+				b = append(b, c[0])
+			}
+			if err != nil {
+				ch <- line{string(b), err}
+				return
+			}
+		}
 	}()
 	select {
-	case answer := <-answers:
-		answer = strings.ToLower(strings.TrimSpace(answer))
-		return answer == "y" || answer == "yes"
+	case l := <-ch:
+		return strings.ToLower(strings.TrimSpace(l.text)), l.err
 	case <-ctx.Done():
-		fmt.Fprintln(os.Stderr)
-		return false
+		return "", ctx.Err()
 	}
 }

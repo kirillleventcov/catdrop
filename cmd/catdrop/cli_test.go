@@ -712,7 +712,7 @@ func TestUsageErrors(t *testing.T) {
 		t.Errorf("--help: %v\n%s", err, out)
 	}
 	// Help for one command is that command's, and is not a failure.
-	if _, errText, err := c.run("send", "--help"); err != nil || !strings.Contains(errText, "--private") {
-		t.Errorf("send --help: %v\n%s", err, errText)
+	if out, _, err := c.run("send", "--help"); err != nil || !strings.Contains(out, "--private") {
+		t.Errorf("send --help: %v\n%s", err, out)
 	}
 }

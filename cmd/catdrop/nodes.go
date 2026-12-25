@@ -8,11 +8,12 @@ import (
 	"os"
 	"sort"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/kirillleventcov/catdrop/internal/engine"
+	"github.com/kirillleventcov/catdrop/internal/human"
 	"github.com/kirillleventcov/catdrop/internal/registry"
+	"github.com/kirillleventcov/catdrop/internal/session"
 )
 
 const nodesUsage = `catdrop nodes shows the public nodes catdrop can use, and manages the
@@ -45,7 +46,6 @@ func cmdNodes(args []string) error {
 	if err != nil {
 		return err
 	}
-	warn := func(format string, a ...any) { fmt.Fprintf(os.Stderr, "catdrop: WARNING: "+format+"\n", a...) }
 	ctx, stop := interruptible()
 	defer stop()
 
@@ -63,22 +63,18 @@ func cmdNodes(args []string) error {
 		if err != nil {
 			return err
 		}
-		var latency map[string]string
+		var pings map[string]registry.ProbeResult
 		if args[0] == "ping" {
 			results, err := n.TimeNodes(ctx, nodes)
 			if err != nil {
 				return err
 			}
-			latency = map[string]string{}
+			pings = map[string]registry.ProbeResult{}
 			for _, res := range results {
-				if res.Err != nil {
-					latency[res.Name] = "no answer"
-				} else {
-					latency[res.Name] = fmt.Sprintf("%d ms", max(1, res.Latency.Round(time.Millisecond).Milliseconds()))
-				}
+				pings[res.Name] = res
 			}
 		}
-		return printNodes(nodes, latency, c.jsonMode)
+		return printNodes(nodes, pings, c.jsonMode)
 
 	case "add":
 		if len(args) != 2 {
@@ -109,7 +105,7 @@ func cmdNodes(args []string) error {
 		if err := cfg.Save(path); err != nil {
 			return err
 		}
-		fmt.Fprintf(os.Stderr, "catdrop: added %s, which lists %s\n", ref.URL, count(len(nodes), "node"))
+		done("added %s, which lists %s", ref.URL, human.Count(len(nodes), "node"))
 		return nil
 
 	case "remove":
@@ -137,7 +133,7 @@ func cmdNodes(args []string) error {
 		if err := cfg.Save(path); err != nil {
 			return err
 		}
-		fmt.Fprintf(os.Stderr, "catdrop: removed %s\n", want)
+		done("removed %s", want)
 		return nil
 
 	default:
@@ -145,37 +141,94 @@ func cmdNodes(args []string) error {
 	}
 }
 
-func printNodes(nodes []registry.Node, latency map[string]string, asJSON bool) error {
+// pingedNode is a node in the output of 'nodes ping --json': its registry
+// entry, and how it answered.
+type pingedNode struct {
+	registry.Node
+	// LatencyMS is how long the relay took to answer. It is absent when the
+	// relay did not, and Error says why.
+	LatencyMS float64 `json:"latency_ms,omitempty"`
+	Error     string  `json:"error,omitempty"`
+}
+
+// printNodes lists nodes on stdout. pings, if not nil, is how each answered.
+func printNodes(nodes []registry.Node, pings map[string]registry.ProbeResult, asJSON bool) error {
 	sort.Slice(nodes, func(i, j int) bool { return nodes[i].Name < nodes[j].Name })
 	if asJSON {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
-		return enc.Encode(nodes)
-	}
-	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	head := "NAME\tOPERATOR\tWHERE\tRELAY\tHOP\tSHORT LINKS"
-	if latency != nil {
-		head += "\tANSWERS IN"
-	}
-	fmt.Fprintln(w, head)
-	for _, n := range nodes {
-		yes := func(s string) string {
-			if s == "" {
-				return "no"
-			}
-			return "yes"
+		if pings == nil {
+			return enc.Encode(nodes)
 		}
+		out := make([]pingedNode, len(nodes))
+		for i, n := range nodes {
+			out[i].Node = n
+			if res := pings[n.Name]; res.Err != nil {
+				out[i].Error = res.Err.Error()
+			} else {
+				out[i].LatencyMS = float64(res.Latency.Microseconds()) / 1000
+			}
+		}
+		return enc.Encode(out)
+	}
+
+	yes := func(s string) string {
+		if s == "" {
+			return "no"
+		}
+		return "yes"
+	}
+	rows := [][]string{{"NAME", "OPERATOR", "WHERE", "RELAY", "HOP", "SHORT LINKS"}}
+	if pings != nil {
+		rows[0] = append(rows[0], "ANSWERS IN")
+	}
+	for _, n := range nodes {
 		where := n.Country
 		if where == "" {
 			where = "-"
 		}
-		line := fmt.Sprintf("%s\t%s\t%s\t%s\t%s\t%s", n.Name, n.Operator, where, n.RelayAddr(), yes(n.Hop), yes(n.Broker))
-		if latency != nil {
-			line += "\t" + latency[n.Name]
+		row := []string{n.Name, n.Operator, where, n.RelayAddr(), yes(n.Hop), yes(n.Broker)}
+		if pings != nil {
+			if res := pings[n.Name]; res.Err != nil {
+				row = append(row, "no answer")
+			} else {
+				row = append(row, fmt.Sprintf("%d ms", max(1, res.Latency.Round(time.Millisecond).Milliseconds())))
+			}
 		}
-		fmt.Fprintln(w, line)
+		// A registry's text is its maintainer's, and the terminal is not.
+		for i := range row {
+			row[i] = session.Printable(row[i])
+		}
+		rows = append(rows, row)
 	}
-	return w.Flush()
+	table(newScreen(os.Stdout), rows)
+	return nil
+}
+
+// table writes rows in columns, the first of them as a heading.
+func table(s screen, rows [][]string) {
+	wide := make([]int, len(rows[0]))
+	for _, row := range rows {
+		for i, cell := range row {
+			wide[i] = max(wide[i], cells(cell))
+		}
+	}
+	for i, row := range rows {
+		var line strings.Builder
+		for j, cell := range row {
+			if j < len(row)-1 {
+				cell = pad(cell, wide[j]+2)
+			}
+			switch {
+			case i == 0:
+				cell = s.paint(dim, cell)
+			case j == 0:
+				cell = s.paint(bold, cell)
+			}
+			line.WriteString(cell)
+		}
+		fmt.Fprintln(s.w, line.String())
+	}
 }
 
 const registryUsage = `catdrop registry is for whoever maintains a registry of public nodes: it makes
@@ -255,8 +308,8 @@ func cmdRegistry(args []string) error {
 			return err
 		}
 		fmt.Println(priv.Public())
-		fmt.Fprintf(os.Stderr, "catdrop: the private key is in %s; keep it offline and backed up\n", path)
-		fmt.Fprintf(os.Stderr, "catdrop: people trust your registry as: https://<where you serve it>#%s\n", priv.Public())
+		note("the private key is in %s; keep it offline and backed up", path)
+		note("people trust your registry as: https://<where you serve it>#%s", priv.Public())
 		return nil
 
 	case "sign":
@@ -289,8 +342,8 @@ func cmdRegistry(args []string) error {
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(os.Stderr, "catdrop: signed %s, valid until %s, for key %s\n",
-			count(len(nodes), "node"), now.AddDate(0, 0, *days).Format("2006-01-02"), priv.Public())
+		done("signed %s, valid until %s, for key %s",
+			human.Count(len(nodes), "node"), now.AddDate(0, 0, *days).Format("2006-01-02"), priv.Public())
 		return write(doc)
 
 	case "resign":
@@ -309,7 +362,7 @@ func cmdRegistry(args []string) error {
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(os.Stderr, "catdrop: added a signature by %s\n", priv.Public())
+		done("added a signature by %s", priv.Public())
 		return write(doc)
 
 	case "verify":
@@ -330,8 +383,8 @@ func cmdRegistry(args []string) error {
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(os.Stderr, "catdrop: %q is signed by a key you gave, lists %s, and is valid until %s\n",
-			list.Name, count(len(list.Nodes), "node"), list.Expires.Format("2006-01-02"))
+		done("%q is signed by a key you gave, lists %s, and is valid until %s",
+			list.Name, human.Count(len(list.Nodes), "node"), list.Expires.Format("2006-01-02"))
 		return printNodes(list.Nodes, nil, false)
 
 	default:

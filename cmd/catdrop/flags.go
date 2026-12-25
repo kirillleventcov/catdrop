@@ -7,10 +7,13 @@ import (
 	"io"
 	"log"
 	"os"
+	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/kirillleventcov/catdrop/internal/config"
 	"github.com/kirillleventcov/catdrop/internal/engine"
+	"github.com/kirillleventcov/catdrop/internal/human"
 )
 
 // parseInterleaved parses args with fs and returns the arguments that are not
@@ -30,7 +33,11 @@ func parseInterleaved(fs *flag.FlagSet, args []string) ([]string, error) {
 				}
 				return nil, err
 			}
-			return nil, usageErr(fs.Name(), "%v", err)
+			msg := err.Error()
+			if name, ok := strings.CutPrefix(msg, "flag provided but not defined: -"); ok {
+				msg = "there is no flag --" + name
+			}
+			return nil, usageErr(fs.Name(), "%s", msg)
 		}
 		rest := fs.Args()
 		if len(rest) == 0 {
@@ -53,13 +60,96 @@ func newFlagSet(name, synopsis string) *flag.FlagSet {
 	// flags bury the one that says what the mistake was, so the usage is
 	// kept for when it is asked for.
 	fs.Usage = func() {}
-	helpFor[fs] = func() {
-		fmt.Fprintf(os.Stderr, "%s\n\nFlags:\n", synopsis)
-		fs.SetOutput(os.Stderr)
-		fs.PrintDefaults()
-		fs.SetOutput(io.Discard)
-	}
+	helpFor[fs] = func() { printHelp(newScreen(os.Stdout), synopsis, fs) }
 	return fs
+}
+
+// flagGroups sorts a command's flags for its help. A flag in none of these is
+// one of the command's own, and comes first.
+var flagGroups = []struct {
+	title string
+	flags []string
+}{
+	{"The way there", []string{"node", "relay", "relay-region", "broker", "private", "relay-only", "hops", "via", "ca"}},
+	{"Less often needed", []string{"config", "identity", "i-understand-saved-keys", "port", "ttl", "idle-exit", "no-dialogs", "verbose"}},
+	{"For programs", []string{"json", "control"}},
+}
+
+// flagArgs names what a flag takes, where "string" would not say.
+var flagArgs = map[string]string{
+	"allow": "key,key", "broker": "url", "ca": "file", "config": "file", "days": "n", "expire": "duration",
+	"hint": "text", "hops": "host,host", "identity": "file", "idle-exit": "duration", "key": "file",
+	"name": "text", "node": "name", "out": "path", "port": "n", "relay": "host", "relay-region": "json",
+	"to": "n", "ttl": "duration", "via": "url",
+}
+
+// printHelp describes a command: what it does, and its flags by group.
+func printHelp(s screen, synopsis string, fs *flag.FlagSet) {
+	fmt.Fprintln(s.w, synopsis)
+	grouped := map[string]bool{}
+	for _, g := range flagGroups {
+		for _, name := range g.flags {
+			grouped[name] = true
+		}
+	}
+	var own []string
+	fs.VisitAll(func(f *flag.Flag) {
+		if !grouped[f.Name] {
+			own = append(own, f.Name)
+		}
+	})
+	width := min(s.width(), 100)
+	print := func(title string, names []string) {
+		first := true
+		for _, name := range names {
+			f := fs.Lookup(name)
+			if f == nil {
+				continue
+			}
+			if first {
+				fmt.Fprintf(s.w, "\n%s\n", s.paint(bold, title+":"))
+				first = false
+			}
+			head := "--" + f.Name
+			if arg := flagArgs[f.Name]; arg != "" {
+				head += "=<" + arg + ">"
+			}
+			about := f.Usage
+			if d := flagDefault(f); d != "" {
+				about += " (default " + d + ")"
+			}
+			const indent = 24
+			lead := "  " + pad(head, indent-4) + "  "
+			if len(head) > indent-4 {
+				fmt.Fprintln(s.w, "  "+head)
+				lead = strings.Repeat(" ", indent)
+			}
+			for _, line := range wrap(about, width-indent-1) {
+				fmt.Fprintln(s.w, lead+line)
+				lead = strings.Repeat(" ", indent)
+			}
+		}
+	}
+	print("Flags", own)
+	for _, g := range flagGroups {
+		print(g.title, g.flags)
+	}
+}
+
+// flagDefault is a flag's default as its help should show it, or "" for one
+// that goes without saying.
+func flagDefault(f *flag.Flag) string {
+	switch f.DefValue {
+	case "", "false", "0", "0s":
+		return ""
+	}
+	if d, err := time.ParseDuration(f.DefValue); err == nil {
+		return human.Duration(d)
+	}
+	if filepath.IsAbs(f.DefValue) {
+		return tidyPath(f.DefValue)
+	}
+	return f.DefValue
 }
 
 // helpFor holds each flag set's full description, shown for --help.
