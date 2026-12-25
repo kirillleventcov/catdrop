@@ -234,6 +234,25 @@ func TestHashFile(t *testing.T) {
 	}
 }
 
+// TestManifestEncodesEmptyLists: the browser turned down every offer with an
+// empty file in it, and every inbox, for having null where a list belongs.
+func TestManifestEncodesEmptyLists(t *testing.T) {
+	inbox := &Manifest{V: ManifestVersion, Mode: ModeReceive}
+	empty := &Manifest{V: ManifestVersion, Mode: ModeSend, Files: []File{{Name: "empty", ChunkSize: ChunkSize}}}
+	for _, m := range []*Manifest{inbox, empty} {
+		b, err := m.Encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(b), "null") {
+			t.Errorf("%s manifest has a null in it: %s", m.Mode, b)
+		}
+	}
+	if empty.Files[0].Chunks != nil {
+		t.Error("Encode changed the manifest it was given")
+	}
+}
+
 func TestManifestEncodeDecode(t *testing.T) {
 	m := &Manifest{
 		V: ManifestVersion, Mode: ModeSend, TotalSize: 3,

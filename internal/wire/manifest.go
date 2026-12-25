@@ -124,8 +124,20 @@ func (m *Manifest) Validate() error {
 // that the manifest travels as JSON inside a frame.
 
 // Encode serializes m for a MANIFEST_RES frame.
+//
+// Lists with nothing in them are written as [] and never as null, which is
+// what encoding/json makes of a nil slice. An inbox has no files and an empty
+// file has no chunks, and a client in another language looks for a list.
 func (m *Manifest) Encode() ([]byte, error) {
-	b, err := json.Marshal(m)
+	out := *m
+	out.Files = make([]File, len(m.Files))
+	for i, f := range m.Files {
+		if f.Chunks == nil {
+			f.Chunks = []string{}
+		}
+		out.Files[i] = f
+	}
+	b, err := json.Marshal(&out)
 	if err != nil {
 		return nil, err
 	}
