@@ -46,6 +46,22 @@ type PutResponse struct {
 	ID string `json:"id"`
 	// DeleteToken authorises DELETE /api/i/:id.
 	DeleteToken string `json:"delete_token"`
+	// TTLSeconds is how long the broker will keep it, which may be less than
+	// was asked for. A broker from before it said so leaves it 0.
+	TTLSeconds int `json:"ttl,omitempty"`
+}
+
+// DefaultMaxTTL is the longest both of catdrop's brokers keep an invitation
+// unless their operator chose otherwise.
+const DefaultMaxTTL = 24 * time.Hour
+
+// Kept returns how long the broker will keep an invitation it was asked to
+// keep for want. A broker that does not say is taken to have the usual cap.
+func (r *PutResponse) Kept(want time.Duration) time.Duration {
+	if r.TTLSeconds > 0 {
+		return time.Duration(r.TTLSeconds) * time.Second
+	}
+	return min(want, DefaultMaxTTL)
 }
 
 // GetResponse is the reply to GET /api/i/:id.

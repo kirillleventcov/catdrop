@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/kirillleventcov/catdrop/internal/dropfs"
+	"github.com/kirillleventcov/catdrop/internal/human"
 	"github.com/kirillleventcov/catdrop/internal/invite"
 	"github.com/kirillleventcov/catdrop/internal/session"
 	"github.com/kirillleventcov/catdrop/internal/transport"
@@ -230,6 +231,8 @@ func share(ctx context.Context, o ShareOptions, em *emitter) (reason string, err
 		netEv.Via = sn.route.proxy.String()
 	}
 	em.emit(netEv)
+	relayUp := make(chan error, 1)
+	go func() { relayUp <- sn.identity.CheckRelay(ctx) }()
 
 	secret, err := invite.NewSecret()
 	if err != nil {
@@ -310,13 +313,21 @@ func share(ctx context.Context, o ShareOptions, em *emitter) (reason string, err
 
 	hint := o.Hint
 	if hint == "" && manifest.Mode == wire.ModeSend {
-		hint = fmt.Sprintf("%s, %s", countFiles(len(manifest.Files)), humanBytes(manifest.TotalSize))
+		hint = fmt.Sprintf("%s, %s", human.Count(len(manifest.Files), "file"), human.Bytes(manifest.TotalSize))
 	}
 	ttl := o.LinkTTL
 	if ttl <= 0 {
 		ttl = o.Expire
 	}
-	// Publish the invitation only once the server is actually accepting.
+	// Publish the invitation only once the server is accepting, and could be
+	// reached to do it.
+	if err := <-relayUp; err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return "", withCode(CodeRelay, fmt.Errorf("cannot reach the relay at %s, so nobody could open an invitation: %w",
+			strings.Join(relays, ", "), err))
+	}
 	pub, err := publish(ctx, publishOptions{
 		payload: &invite.Payload{
 			V:             invite.Version,
@@ -337,6 +348,7 @@ func share(ctx context.Context, o ShareOptions, em *emitter) (reason string, err
 		// gets as many uses as a broker allows: a stranger who came by
 		// it cannot spend the one use the real recipient needed.
 		recipients: linkUses,
+		em:         em,
 	})
 	if err != nil {
 		return "", err
@@ -413,25 +425,4 @@ func fileInfos(m *wire.Manifest) []FileInfo {
 		out[i] = FileInfo{Name: m.Files[i].Name, Size: m.Files[i].Size}
 	}
 	return out
-}
-
-// countFiles phrases a number of files.
-func countFiles(n int) string {
-	if n == 1 {
-		return "1 file"
-	}
-	return fmt.Sprintf("%d files", n)
-}
-
-func humanBytes(n uint64) string {
-	const unit = 1024
-	if n < unit {
-		return fmt.Sprintf("%d B", n)
-	}
-	div, exp := uint64(unit), 0
-	for v := n / unit; v >= unit && exp < 4; v /= unit {
-		div *= unit
-		exp++
-	}
-	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTP"[exp])
 }

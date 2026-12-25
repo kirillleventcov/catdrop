@@ -411,7 +411,11 @@ func (b *Broker) handlePut(w http.ResponseWriter, r *http.Request) {
 	b.json(w, http.StatusOK, struct {
 		ID          string `json:"id"`
 		DeleteToken string `json:"delete_token"`
-	}{id, deleteToken})
+		// TTL is the lifetime granted, which may be shorter than the one
+		// asked for: a sender that is told can hand out something that
+		// lasts, and one that is not promises a link that dies early.
+		TTL int64 `json:"ttl"`
+	}{id, deleteToken, ttl})
 }
 
 // handleGet serves GET /api/i/{id}: fetch a sealed invitation, consuming one

@@ -75,7 +75,7 @@ all.
 
 | Method | Path | Behaviour |
 |--------|------|-----------|
-| POST | `/api/i` | Store ciphertext (`{c, ttl, max_uses}`), return `{id, delete_token}`. Rejects over 4 KB. `max_uses` is 1 to 100; `ttl` is capped by `MAX_TTL_SECONDS`, a day unless set. |
+| POST | `/api/i` | Store ciphertext (`{c, ttl, max_uses}`), return `{id, delete_token, ttl}`. Rejects over 4 KB. `max_uses` is 1 to 100; `ttl` is in seconds and capped by `MAX_TTL_SECONDS`, a day unless set, and the reply says what was granted. |
 | GET | `/api/i/:id` | Atomically consume one use and return the ciphertext. Deletes at zero. |
 | DELETE | `/api/i/:id` | Cancel, authorised by `Authorization: Bearer <delete_token>`. |
 

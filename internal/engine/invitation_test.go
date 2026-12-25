@@ -10,7 +10,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/kirillleventcov/catdrop/internal/invite"
 )
@@ -171,7 +173,7 @@ func TestPublishForms(t *testing.T) {
 		t.Error("cancel did not delete the stored invitation")
 	}
 
-	open, err := publish(ctx, publishOptions{payload: payload, broker: srv.URL, recipients: 0})
+	open, err := publish(ctx, publishOptions{payload: payload, broker: srv.URL, recipients: 0, em: newEmitter(nil)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,5 +190,57 @@ func TestPublishForms(t *testing.T) {
 	}
 	if p, err := invite.DecodeDirect(inner); err != nil || p.Token != payload.Token {
 		t.Errorf("the string after '#': %v", err)
+	}
+}
+
+// TestPublishOutlivingTheBroker: a broker that keeps a link for less time
+// than the invitation lasts would leave the sender promising something that
+// no longer opens. The whole invitation is handed out instead, and what was
+// stored is taken back.
+func TestPublishOutlivingTheBroker(t *testing.T) {
+	secret, _ := invite.NewSecret()
+	payload := &invite.Payload{Token: "the-token", SessionSecret: invite.EncodeSecret(secret), Port: 8080}
+	for _, tc := range []struct {
+		name    string
+		granted int // what the broker says it keeps, in seconds; 0 for one that does not say
+		ttl     time.Duration
+		kind    string
+	}{
+		{"granted in full", 3600, time.Hour, "link"},
+		{"cut short", 3600, 2 * time.Hour, "direct"},
+		{"a fraction of a second over", 3600, time.Hour + 300*time.Millisecond, "link"},
+		{"an older broker, within the usual cap", 0, 24 * time.Hour, "link"},
+		{"an older broker, over the usual cap", 0, 7 * 24 * time.Hour, "direct"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var deleted atomic.Bool
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodDelete {
+					deleted.Store(true)
+					return
+				}
+				json.NewEncoder(w).Encode(invite.PutResponse{ID: "abcdefgh", DeleteToken: "del", TTLSeconds: tc.granted})
+			}))
+			defer srv.Close()
+
+			var said []string
+			em := newEmitter(func(ev Event) {
+				if ev.Event == EvLog {
+					said = append(said, ev.Message)
+				}
+			})
+			pub, err := publish(context.Background(), publishOptions{
+				payload: payload, broker: srv.URL, ttl: tc.ttl, recipients: 1, em: em,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if pub.kind != tc.kind {
+				t.Fatalf("handed out %s %q, want a %s", pub.kind, pub.text, tc.kind)
+			}
+			if direct := tc.kind == "direct"; deleted.Load() != direct || (len(said) == 1) != direct {
+				t.Errorf("deleted at the broker: %v, told the sender: %q", deleted.Load(), said)
+			}
+		})
 	}
 }

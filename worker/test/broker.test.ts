@@ -88,6 +88,15 @@ describe("POST /api/i", () => {
     expect(row.expires_at).toBeLessThanOrEqual(maxAllowed);
   });
 
+  test("says how long it will keep the invitation", async () => {
+    const granted = async (ttl: unknown) => {
+      const res = await worker.fetch(post({ c: CIPHERTEXT, ttl }), env);
+      return ((await res.json()) as { ttl: number }).ttl;
+    };
+    expect(await granted(3600)).toBe(3600);
+    expect(await granted(999999999)).toBe(86400);
+  });
+
   test("refuses writes when no rate limit salt is configured", async () => {
     // Failing closed matters: without it the broker is open anonymous storage.
     const noSalt = { ...env, RATE_LIMIT_SALT: undefined };

@@ -797,8 +797,10 @@ the app reads exactly this. Each has an `event` field:
 | `opened` | `hint` | An invitation was opened. |
 | `connecting` | | The tunnel is coming up. |
 | `manifest` | `mode` (`send`, `receive`), `files`, `total_size` | What the other side offers or accepts. |
+| `stalled` | | Nothing has crossed for a few seconds, though the connection is still there. The next `progress` says it goes on. |
+| `reconnecting` | | The connection dropped and is being made again. The next `progress` says it goes on. |
 | `saved`, `uploaded` | `file`, `path` | One file done. |
-| `end` | `reason` (`complete`, `expired`, `interrupted`, `error`), `message`, `code` | Always the last event. `expired` carries a message when not everyone the invitation was for finished. `code` names an error a program may want to act on: `setup` (no relay or registry), `invitation` (not one, incomplete, or gone), `unreachable` (the other side did not answer), `dropbox` and `offer` (opened with the wrong command), `unclaimed` (expired before everyone finished). |
+| `end` | `reason` (`complete`, `expired`, `interrupted`, `error`), `message`, `code` | Always the last event. `expired` carries a message when not everyone the invitation was for finished. `code` names an error a program may want to act on: `setup` (no relay or registry), `relay` (the relay cannot be reached), `invitation` (not one, incomplete, or gone), `unreachable` (the other side did not answer), `lost` (the connection dropped halfway and could not be made again; what arrived is kept), `dropbox` and `offer` (opened with the wrong command), `unclaimed` (expired before everyone finished). |
 
 A sending session, with the `hashing`, `log` and intermediate `progress`
 events left out:

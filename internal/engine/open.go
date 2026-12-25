@@ -54,14 +54,23 @@ var (
 	errIsOffer   = withCode(CodeOffer, errors.New("this invitation offers files and accepts none. Download them with 'catdrop get'"))
 )
 
+// door is an invitation that has been opened, with all it takes to connect to
+// whoever gave it out, as often as that is needed.
+type door struct {
+	o       OpenOptions
+	payload *invite.Payload
+	secret  [wire.SecretSize]byte
+	id      *transport.ClientIdentity
+	// forget drops the kept copy of a link's invitation, once the transfer
+	// it was kept for has finished.
+	forget func()
+}
+
 // opened is a connected session with the other side's manifest in hand.
 type opened struct {
 	sc       *session.Client
 	cl       transport.Client
 	manifest *wire.Manifest
-	// forget drops the kept copy of a link's invitation, once the transfer
-	// it was kept for has finished.
-	forget func()
 }
 
 func (s *opened) close() {
@@ -69,9 +78,9 @@ func (s *opened) close() {
 	s.cl.Close()
 }
 
-// open resolves the invitation, brings up the tunnel and fetches the
-// manifest.
-func open(ctx context.Context, o OpenOptions, em *emitter) (*opened, error) {
+// knock resolves the invitation and settles how this client goes about using
+// it. Nobody has been contacted but the broker, if there is one.
+func knock(ctx context.Context, o OpenOptions, em *emitter) (*door, error) {
 	rn, err := o.Network.forRecipient(ctx, o.Invitation, em)
 	if err != nil {
 		return nil, err
@@ -91,7 +100,9 @@ func open(ctx context.Context, o OpenOptions, em *emitter) (*opened, error) {
 		return nil, err
 	}
 
-	var id *transport.ClientIdentity
+	// A throwaway identity still lasts for as long as this does: the sender
+	// knows the client by it when a dropped connection is made again.
+	id := transport.NewClientIdentity()
 	if !o.Ephemeral {
 		path := o.IdentityFile
 		if path == "" {
@@ -110,7 +121,7 @@ func open(ctx context.Context, o OpenOptions, em *emitter) (*opened, error) {
 	// derived for this invitation, unless the sender admits only the
 	// persistent key. The test is the route's kind, not the hops in use right
 	// now, so that the key is the same on every reconnect and resume works.
-	if id != nil && rn.route.routed {
+	if !o.Ephemeral && rn.route.routed {
 		if p.Allowlisted {
 			em.infof("the sender bound this invitation to this client's own key, " +
 				"so the relay can tell this session has the same recipient as others that use it")
@@ -122,20 +133,25 @@ func open(ctx context.Context, o OpenOptions, em *emitter) (*opened, error) {
 	if o.Verbose {
 		em.warnf("verbose logging writes peer public keys and IP addresses")
 	}
+	return &door{o: o, payload: p, secret: secret, id: id, forget: forget}, nil
+}
+
+// connect brings up the tunnel, giving that as long as timeout, and fetches
+// the manifest.
+func (d *door) connect(ctx context.Context, timeout time.Duration, em *emitter) (*opened, error) {
 	cl, err := transport.NewClient(transport.ClientOptions{
-		Token:    token,
-		Identity: id,
-		Verbose:  o.Verbose,
-		Logf:     verboseLogf(o.Verbose, em),
+		Token:    transport.Token(d.payload.Token),
+		Identity: d.id,
+		Verbose:  d.o.Verbose,
+		Logf:     verboseLogf(d.o.Verbose, em),
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	em.emit(Event{Event: EvConnecting})
-	dctx, cancel := context.WithTimeout(ctx, dialTimeout)
+	dctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	conn, err := cl.Dial(dctx, p.Port)
+	conn, err := cl.Dial(dctx, d.payload.Port)
 	if err != nil {
 		cl.Close()
 		if ctx.Err() != nil {
@@ -153,22 +169,31 @@ func open(ctx context.Context, o OpenOptions, em *emitter) (*opened, error) {
 	// holding the invitation could still complete a handshake.
 	sc, err := session.NewClient(session.ClientConfig{
 		Conn:    conn,
-		Secret:  secret,
+		Secret:  d.secret,
 		PeerKey: cl.PeerKey(),
 		Logf:    em.logf,
 	})
 	if err != nil {
 		conn.Close()
 		cl.Close()
-		return nil, err
+		return nil, hungUp(err)
 	}
 	m, err := sc.Manifest()
 	if err != nil {
 		sc.Close()
 		cl.Close()
-		return nil, err
+		return nil, hungUp(err)
 	}
-	return &opened{sc: sc, cl: cl, manifest: m, forget: forget}, nil
+	return &opened{sc: sc, cl: cl, manifest: m}, nil
+}
+
+// hungUp puts into words that the other side answered only to close the
+// connection, which is what one does that is stopping.
+func hungUp(err error) error {
+	if !session.HungUp(err) {
+		return err
+	}
+	return withCode(CodeUnreachable, fmt.Errorf("the other side closed the connection at once, so it is most likely stopping (%w)", err))
 }
 
 // finish turns how a recipient's transfer went into the final event.
@@ -212,11 +237,17 @@ func Receive(ctx context.Context, o OpenOptions, decide Decide) error {
 }
 
 func receive(ctx context.Context, o OpenOptions, decide Decide, em *emitter) error {
-	s, err := open(ctx, o, em)
+	d, err := knock(ctx, o, em)
 	if err != nil {
 		return err
 	}
-	defer s.close()
+	em.emit(Event{Event: EvConnecting})
+	s, err := d.connect(ctx, dialTimeout, em)
+	if err != nil {
+		return err
+	}
+	c := &carrier{d: d, s: s, em: em}
+	defer c.close()
 
 	m := s.manifest
 	if m.Mode != wire.ModeSend {
@@ -236,29 +267,33 @@ func receive(ctx context.Context, o OpenOptions, decide Decide, em *emitter) err
 		return errDeclined
 	}
 
-	// before is the bytes of the files already finished, so that progress
-	// through one file can be reported as progress through the whole offer.
-	var before uint64
-	throttle := newThrottle(progressInterval)
-	s.sc.SetProgress(func(file string, done, total uint64) {
-		if throttle.allow(file, done == total) {
-			em.emit(Event{Event: EvProgress, File: file, Done: done, Total: total,
-				OverallDone: before + done, OverallTotal: m.TotalSize})
+	c.total = m.TotalSize
+	next := 0
+	err = c.carry(ctx, func(s *opened) error {
+		for next < len(m.Files) {
+			// A file that was cut short goes on from what is on disk.
+			path, err := s.sc.Download(ctx, m, next, dir)
+			if err != nil {
+				return err
+			}
+			c.through(m.Files[next].Size)
+			em.emit(Event{Event: EvSaved, File: m.Files[next].Name, Path: path})
+			next++
 		}
+		// Tell the sender, who is waiting to hear it and has no other way to
+		// know: what it sent may not have arrived, and what was already here
+		// from an earlier attempt it never sent at all.
+		s.sc.Done()
+		return nil
 	})
-	for i := range m.Files {
-		path, err := s.sc.Download(ctx, m, i, dir)
-		if err != nil {
-			return err
-		}
-		before += m.Files[i].Size
-		em.emit(Event{Event: EvSaved, File: m.Files[i].Name, Path: path})
+	if CodeOf(err) == CodeLost {
+		return withCode(CodeLost, fmt.Errorf("%w. What arrived is kept: opening this invitation again goes on "+
+			"from there if the sender is still running, and so does a new one for the same files, saved to the same folder", err))
 	}
-	// Tell the sender, who is waiting to hear it and has no other way to
-	// know: what it sent may not have arrived, and what was already here
-	// from an earlier attempt it never sent at all.
-	s.sc.Done()
-	s.forget()
+	if err != nil {
+		return err
+	}
+	d.forget()
 	return nil
 }
 
@@ -281,33 +316,42 @@ func put(ctx context.Context, o OpenOptions, paths []string, em *emitter) error 
 		return err
 	}
 
-	s, err := open(ctx, o, em)
+	d, err := knock(ctx, o, em)
 	if err != nil {
 		return err
 	}
-	defer s.close()
+	em.emit(Event{Event: EvConnecting})
+	s, err := d.connect(ctx, dialTimeout, em)
+	if err != nil {
+		return err
+	}
+	c := &carrier{d: d, s: s, em: em, total: total}
+	defer c.close()
 	if s.manifest.Mode != wire.ModeReceive {
 		return errIsOffer
 	}
 	em.emit(Event{Event: EvManifest, Mode: string(s.manifest.Mode)})
 
-	var before uint64
-	throttle := newThrottle(progressInterval)
-	s.sc.SetProgress(func(file string, done, fileTotal uint64) {
-		if throttle.allow(file, done == fileTotal) {
-			em.emit(Event{Event: EvProgress, File: file, Done: done, Total: fileTotal,
-				OverallDone: before + done, OverallTotal: total})
+	next := 0
+	err = c.carry(ctx, func(s *opened) error {
+		for next < len(uploads) {
+			// A receiver keeps a whole file or none of it, so one that was
+			// cut short is sent again from its start.
+			u := uploads[next]
+			if err := s.sc.Upload(ctx, u.path, u.name); err != nil {
+				return err
+			}
+			c.through(u.size)
+			em.emit(Event{Event: EvUploaded, File: u.name})
+			next++
 		}
+		s.sc.Done()
+		return nil
 	})
-	for _, u := range uploads {
-		if err := s.sc.Upload(ctx, u.path, u.name); err != nil {
-			return err
-		}
-		before += u.size
-		em.emit(Event{Event: EvUploaded, File: u.name})
+	if err != nil {
+		return err
 	}
-	s.sc.Done()
-	s.forget()
+	d.forget()
 	return nil
 }
 

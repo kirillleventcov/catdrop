@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/kirillleventcov/catdrop/internal/dropfs"
+	"github.com/kirillleventcov/catdrop/internal/human"
 	"github.com/kirillleventcov/catdrop/internal/transport"
 	"github.com/kirillleventcov/catdrop/internal/wire"
 )
@@ -33,15 +34,22 @@ type ClientConfig struct {
 	// Logf receives operational messages.
 	Logf func(format string, args ...any)
 
-	// OnProgress, if non-nil, is called as bytes arrive or depart.
+	// OnProgress, if non-nil, is called as bytes arrive or depart. It counts
+	// a chunk as it comes in, before it has been checked and written.
 	OnProgress Progress
+
+	// OnStall, if non-nil, is called when nothing has crossed for a few
+	// seconds although something should have. OnProgress says when it goes
+	// on. It is called from another goroutine.
+	OnStall func()
 }
 
 // Client drives one session from the client side.
 type Client struct {
-	cfg ClientConfig
-	r   *wire.Reader
-	w   *wire.Writer
+	cfg  ClientConfig
+	conn *quietConn // cfg.Conn, for everything but closing it
+	r    *wire.Reader
+	w    *wire.Writer
 
 	// abandoned records that a request was cut off midway, which leaves the
 	// stream out of step with the server: frames are still in flight that no
@@ -57,10 +65,12 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 	if cfg.Logf == nil {
 		cfg.Logf = func(string, ...any) {}
 	}
+	conn := &quietConn{Conn: cfg.Conn, limit: quietLimit, notice: stallNotice}
 	c := &Client{
-		cfg: cfg,
-		r:   wire.NewReader(cfg.Conn),
-		w:   wire.NewWriter(cfg.Conn),
+		cfg:  cfg,
+		conn: conn,
+		r:    wire.NewReader(conn),
+		w:    wire.NewWriter(conn),
 	}
 	if err := c.hello(); err != nil {
 		return nil, err
@@ -120,6 +130,8 @@ func (c *Client) Manifest() (*wire.Manifest, error) {
 // blocked on a stalled relay, and what arrived until then stays on disk for
 // a later Download to resume from.
 func (c *Client) Download(ctx context.Context, m *wire.Manifest, fi int, dir string) (string, error) {
+	c.conn.onStall = c.cfg.OnStall
+	defer func() { c.conn.onStall = nil }()
 	stop := c.cancelOn(ctx)
 	defer stop()
 	path, err := c.download(ctx, m, fi, dir)
@@ -142,7 +154,7 @@ func (c *Client) download(ctx context.Context, m *wire.Manifest, fi int, dir str
 	defer part.Close()
 
 	if have := part.BytesHave(); have > 0 {
-		c.cfg.Logf("resuming %q: %s of %s already on disk", f.Name, humanBytes(have), humanBytes(f.Size))
+		c.cfg.Logf("resuming %q: %s of %s already on disk", f.Name, human.Bytes(have), human.Bytes(f.Size))
 	}
 	c.report(f.Name, part.BytesHave(), f.Size)
 
@@ -202,7 +214,21 @@ func (c *Client) fetchRun(ctx context.Context, f *wire.File, fi int, part *dropf
 	// The server splits DATA frames on chunk boundaries, so each frame in a
 	// chunk-aligned GET is exactly one chunk, in order.
 	next := run.first
+	defer func() { c.conn.moved = nil }()
 	for {
+		// A chunk can take many seconds over a poor line, so what there is
+		// of it counts as it comes in.
+		var arrived, size uint64
+		if next <= run.last {
+			_, size = f.ChunkRange(next)
+		}
+		have := part.BytesHave()
+		c.conn.moved = func(n int) {
+			arrived += uint64(n)
+			if got := min(arrived, size); got > 0 && got < size {
+				c.report(f.Name, have+got, f.Size)
+			}
+		}
 		t, p, err := c.r.ReadFrame()
 		if err != nil {
 			return err
@@ -245,6 +271,8 @@ func (c *Client) fetchRun(ctx context.Context, f *wire.File, fi int, part *dropf
 // Like Download, it returns ctx's error promptly once ctx is done, even while
 // a write is blocked. The server discards a partial upload.
 func (c *Client) Upload(ctx context.Context, path, name string) error {
+	c.conn.onStall = c.cfg.OnStall
+	defer func() { c.conn.onStall = nil }()
 	stop := c.cancelOn(ctx)
 	defer stop()
 	return c.stopped(ctx, c.upload(ctx, path, name))
@@ -279,7 +307,7 @@ func (c *Client) upload(ctx context.Context, path, name string) error {
 		Name: name,
 		Size: size,
 	})); err != nil {
-		return err
+		return c.refusal(err)
 	}
 
 	buf := make([]byte, wire.MaxDataFrame)
@@ -290,8 +318,16 @@ func (c *Client) upload(ctx context.Context, path, name string) error {
 		}
 		n, err := io.ReadFull(fh, buf[:min(uint64(len(buf)), size-sent)])
 		if n > 0 {
-			if err := c.w.WriteFrame(wire.TypePutData, buf[:n]); err != nil {
-				return err
+			var gone uint64
+			c.conn.moved = func(k int) {
+				if gone += uint64(k); gone < uint64(n) {
+					c.report(name, sent+gone, size)
+				}
+			}
+			err := c.w.WriteFrame(wire.TypePutData, buf[:n])
+			c.conn.moved = nil
+			if err != nil {
+				return c.refusal(err)
 			}
 			sent += uint64(n)
 			c.report(name, sent, size)
@@ -310,9 +346,11 @@ func (c *Client) upload(ctx context.Context, path, name string) error {
 	}
 
 	if err := c.w.WriteFrame(wire.TypePutEnd, nil); err != nil {
-		return err
+		return c.refusal(err)
 	}
+	c.conn.limit = storeLimit
 	t, p, err := c.r.ReadFrame()
+	c.conn.limit = quietLimit
 	if err != nil {
 		return fmt.Errorf("session: no reply to PUT_END: %w", err)
 	}
@@ -320,10 +358,31 @@ func (c *Client) upload(ctx context.Context, path, name string) error {
 	case wire.TypeOK:
 		return nil
 	case wire.TypeErr:
-		return fmt.Errorf("session: server rejected the upload: %s", Printable(string(p)))
+		return rejected(p)
 	default:
 		return fmt.Errorf("%w: reply to PUT_END was %v", wire.ErrProtocol, t)
 	}
+}
+
+func rejected(why []byte) error {
+	return fmt.Errorf("session: server rejected the upload: %s", Printable(string(why)))
+}
+
+// refusal turns a write that failed with err into the reason the server gave,
+// if it gave one. A server that will not take a file, because its disk is
+// full say, says so and closes without reading the rest, and what this side
+// notices of that first is a broken connection.
+func (c *Client) refusal(err error) error {
+	if lost, _ := c.conn.lost(); !lost {
+		return err
+	}
+	c.conn.limit = time.Second
+	defer func() { c.conn.limit = quietLimit }()
+	if t, p, rerr := c.r.ReadFrame(); rerr == nil && t == wire.TypeErr {
+		c.conn.mend()
+		return rejected(p)
+	}
+	return err
 }
 
 // expired is a deadline that has already passed.
@@ -338,8 +397,13 @@ var expired = time.Unix(1, 0)
 // Ctrl-C would be caught and then do nothing. An expired deadline is what
 // unblocks it, and stopped then reports ctx's error instead of the timeout.
 func (c *Client) cancelOn(ctx context.Context) func() bool {
-	return context.AfterFunc(ctx, func() { c.cfg.Conn.SetDeadline(expired) })
+	return context.AfterFunc(ctx, c.conn.cancel)
 }
+
+// Lost reports whether the connection itself broke: it went quiet, was cut,
+// or was closed by the other side, which is what closed says. An error with
+// lost false is about the transfer, and a new connection would not help.
+func (c *Client) Lost() (lost, closed bool) { return c.conn.lost() }
 
 // stopped returns ctx's error in place of err when ctx ended the request, and
 // marks the stream abandoned.
@@ -383,12 +447,12 @@ const closeLinger = 5 * time.Second
 // sender's Drain is waiting for. Skipping it leaves the sender blocked until
 // its drain timeout on every single transfer.
 //
-// A stream abandoned mid-request is closed at once instead. The server is
+// A stream abandoned mid-request, or broken, is closed at once instead. The server is
 // still writing the rest of a GET that nobody will read, so waiting for its
 // close would only add closeLinger to every interrupted transfer, and the
 // server learns of the close from its next write either way.
 func (c *Client) Close() error {
-	if c.abandoned {
+	if lost, _ := c.conn.lost(); lost || c.abandoned {
 		return c.cfg.Conn.Close()
 	}
 	if cw, ok := c.cfg.Conn.(interface{ CloseWrite() error }); ok {
@@ -408,3 +472,6 @@ func (c *Client) Close() error {
 // SetProgress installs a progress callback after construction, so a caller
 // can show the manifest before deciding whether to start.
 func (c *Client) SetProgress(p Progress) { c.cfg.OnProgress = p }
+
+// SetStall installs a stall callback after construction, as SetProgress does.
+func (c *Client) SetStall(f func()) { c.cfg.OnStall = f }

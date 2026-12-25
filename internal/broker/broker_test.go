@@ -83,6 +83,7 @@ func post(b *Broker, body any) *httptest.ResponseRecorder { return postFrom(b, b
 type stored struct {
 	ID          string `json:"id"`
 	DeleteToken string `json:"delete_token"`
+	TTL         int64  `json:"ttl"`
 }
 
 func store(t *testing.T, b *Broker, overrides map[string]any) stored {
@@ -214,6 +215,9 @@ func TestTTLClamping(t *testing.T) {
 		s := store(t, b, map[string]any{"ttl": tc.ttl})
 		if got := b.invites[s.ID].expires.Sub(clk.Now()); got != tc.want {
 			t.Errorf("ttl %v: lives %v, want %v", tc.ttl, got, tc.want)
+		}
+		if got := time.Duration(s.TTL) * time.Second; got != tc.want {
+			t.Errorf("ttl %v: the reply grants %v, want %v", tc.ttl, got, tc.want)
 		}
 	}
 	w := post(b, map[string]any{"c": ciphertext})
@@ -681,10 +685,11 @@ func TestInviteClientShapes(t *testing.T) {
 	var put struct {
 		ID          string `json:"id"`
 		DeleteToken string `json:"delete_token"`
+		TTL         int    `json:"ttl"`
 	}
 	dec := json.NewDecoder(w.Body)
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&put); err != nil || put.ID == "" || put.DeleteToken == "" {
+	if err := dec.Decode(&put); err != nil || put.ID == "" || put.DeleteToken == "" || put.TTL != 3600 {
 		t.Fatalf("put reply: %v %+v", err, put)
 	}
 	w = get(b, put.ID)

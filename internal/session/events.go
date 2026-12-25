@@ -30,7 +30,8 @@ const (
 	// sanitised name, Path where it landed, Total its size.
 	Received
 
-	// PeerGone: a connection from an admitted peer ended, for any reason.
+	// PeerGone: the last connection from an admitted peer ended, for any
+	// reason.
 	// The peer may come back; a PeerAdmitted will not repeat if it does.
 	PeerGone
 )

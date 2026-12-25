@@ -6,10 +6,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -532,5 +535,55 @@ func TestListUploads(t *testing.T) {
 	os.Mkdir(empty, 0o700)
 	if _, _, err := listUploads([]string{empty}, em); err == nil {
 		t.Error("an empty folder was accepted")
+	}
+}
+
+// TestDeadRelay: an invitation made with a relay nobody can reach would look
+// like any other and never open. The sender has to be told instead, soon, and
+// must not be given one to hand out.
+func TestDeadRelay(t *testing.T) {
+	isolate(t)
+	file := filepath.Join(t.TempDir(), "a.txt")
+	writeRand(t, file, 10)
+
+	// A port that was free a moment ago, and a server that is no relay.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := ln.Addr().(*net.TCPAddr).Port
+	ln.Close()
+	web := httptest.NewTLSServer(http.NotFoundHandler())
+	defer web.Close()
+	pin := sha256.Sum256(web.Certificate().Raw)
+
+	for name, tc := range map[string]struct{ region, want string }{
+		"nothing there": {
+			fmt.Sprintf(`{"RegionID":1,"Nodes":[{"Name":"n","RegionID":1,"HostName":"127.0.0.1","DERPPort":%d}]}`, closed),
+			"nothing is listening",
+		},
+		"not a relay": {
+			fmt.Sprintf(`{"RegionID":1,"Nodes":[{"Name":"n","RegionID":1,"HostName":"127.0.0.1","DERPPort":%d,"CertName":"sha256-raw:%x"}]}`,
+				web.Listener.Addr().(*net.TCPAddr).Port, pin),
+			"not a relay",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := newRecorder(t)
+			start := time.Now()
+			err := Share(context.Background(), ShareOptions{
+				Network: Network{RelayRegion: tc.region},
+				Paths:   []string{file}, Recipients: 1, Expire: time.Minute, Emit: rec.emit,
+			})
+			if CodeOf(err) != CodeRelay || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "127.0.0.1") {
+				t.Errorf("Share returned %v (code %q), want an unreachable relay at 127.0.0.1: %q", err, CodeOf(err), tc.want)
+			}
+			if d := time.Since(start); d > 20*time.Second {
+				t.Errorf("it took %v to say so", d)
+			}
+			if ev, ok := rec.find(isKind(EvInvitation)); ok {
+				t.Errorf("an invitation nobody can open was handed out: %+v", ev)
+			}
+		})
 	}
 }

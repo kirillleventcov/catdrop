@@ -214,8 +214,9 @@ type tcListener struct {
 	closeOnce sync.Once
 	closed    chan struct{}
 
-	mu     sync.Mutex
-	locked bool
+	mu       sync.Mutex
+	locked   bool
+	draining bool // no new connections; see Drain
 	// live tracks accepted connections that have not closed yet, so Drain
 	// can close them and let their FINs be transmitted before the engine
 	// goes away.
@@ -317,12 +318,18 @@ func (l *tcListener) onTCP(port uint16) func(net.Conn) {
 		if ap, err := addrPortOf(c.RemoteAddr()); err == nil {
 			tc.peer = peerIDOf(ap.Addr())
 		}
+		// Tracked before it is handed over, so that Drain misses none.
+		if !l.track(tc) {
+			c.Close()
+			return
+		}
 		select {
 		case l.accepted <- tc:
-			l.track(tc)
 			// Park until the consumer is finished. Returning early would end
 			// the handler while the conn is still in use.
 			<-tc.done
+			l.untrack(tc)
+		case <-tc.done:
 			l.untrack(tc)
 		case <-l.closed:
 			c.Close()
@@ -375,10 +382,15 @@ func (l *tcListener) AllowOnly(pks ...PeerKey) error {
 	return nil
 }
 
-func (l *tcListener) track(c *tcConn) {
+// track adds c to the live connections. It returns false once Drain has begun.
+func (l *tcListener) track(c *tcConn) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.draining {
+		return false
+	}
 	l.live[c] = struct{}{}
+	return true
 }
 
 func (l *tcListener) untrack(c *tcConn) {
@@ -387,8 +399,12 @@ func (l *tcListener) untrack(c *tcConn) {
 	delete(l.live, c)
 }
 
-// Drain closes every live connection and then waits for the peers to
-// acknowledge, bounded by ctx.
+// Drain closes every live connection, and any that is made from then on, and
+// waits for the peers to acknowledge, bounded by ctx.
+//
+// New connections have to be turned away as well. A recipient whose own
+// dropped may be making it again at this very moment, and one that got through
+// would be served for as long as the wait lasts and then left hanging.
 //
 // Closing first is the part that matters, and it is easy to get wrong. A peer
 // blocked reading learns nothing from a server that merely stops responding:
@@ -404,6 +420,7 @@ func (l *tcListener) untrack(c *tcConn) {
 // sent by then.
 func (l *tcListener) Drain(ctx context.Context) error {
 	l.mu.Lock()
+	l.draining = true
 	live := make([]*tcConn, 0, len(l.live))
 	for c := range l.live {
 		live = append(live, c)
@@ -481,6 +498,13 @@ func NewIdentityFromRegionJSON(b []byte) (*Identity, error) {
 	}
 	if len(reg.Nodes) == 0 {
 		return nil, errors.New("transport: relay region lists no nodes")
+	}
+	for i, n := range reg.Nodes {
+		if n == nil || n.HostName == "" {
+			// Most likely JSON of some other shape, which decodes to a
+			// region of nothing.
+			return nil, fmt.Errorf("transport: node %d of the relay region has no HostName", i+1)
+		}
 	}
 	pk := tailcat.NewPrivateKey()
 	pk.Public.Region = []*tailcfg.DERPRegion{reg}

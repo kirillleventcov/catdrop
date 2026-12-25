@@ -184,12 +184,22 @@ func (c *tcClient) noteClosed() {
 // this is exactly what a rejected client experiences: a timeout, with no way
 // to tell "wrong peer" from "no server there". That indistinguishability is
 // the point of the transport-level lock, not a diagnostic gap to fix.
+//
+// It asks often. A sender is not on its relay for the first few seconds after
+// it starts, and what is sent to it before then is simply lost, so someone
+// quick to open an invitation loses the first tries. Asking again costs one
+// small packet, the sender treats a repeat as the same question, and an
+// answer to an earlier one still counts: a slow route is not cut short.
 func (c *tcClient) handshake(ctx context.Context) error {
-	const attemptTimeout = 5 * time.Second
+	const again = time.Second
 	var lastErr error
 	for {
-		actx, cancel := context.WithTimeout(ctx, attemptTimeout)
+		actx, cancel := context.WithTimeout(ctx, again)
 		_, err := c.cl.Ping(actx)
+		if err != nil {
+			// It can also fail at once, with a full queue say.
+			<-actx.Done()
+		}
 		cancel()
 		if err == nil {
 			return nil

@@ -9,10 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
-	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/kirillleventcov/catdrop/internal/dropfs"
@@ -97,6 +96,8 @@ type Server struct {
 	// keys are the verified transport identities of the bound peers, for
 	// the allowlist lock.
 	keys []transport.PeerKey
+	// open counts each admitted peer's connections.
+	open map[transport.PeerID]int
 	// unverified records that some bound peer has no verified identity, so
 	// the transport lock cannot cover every recipient and is never engaged.
 	unverified bool
@@ -147,7 +148,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	if cfg.Logf == nil {
 		cfg.Logf = func(string, ...any) {}
 	}
-	s := &Server{cfg: cfg, peers: map[transport.PeerID]*peerState{}}
+	s := &Server{cfg: cfg, peers: map[transport.PeerID]*peerState{}, open: map[transport.PeerID]int{}}
 	for i := range cfg.Manifest.Files {
 		s.totalChunks += cfg.Manifest.Files[i].NumChunks()
 	}
@@ -177,9 +178,25 @@ func (s *Server) Serve(ctx context.Context) error {
 // the client finished, or stopped part-way, which a reset is. Neither is
 // worth a line on the sender's screen.
 func isBenignClose(err error) bool {
-	return errors.Is(err, io.EOF) || errors.Is(err, os.ErrClosed) || errors.Is(err, context.Canceled) ||
-		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) ||
-		strings.Contains(err.Error(), "connection reset by peer")
+	// The tunnel's own network stack has its own words for all of this, and
+	// what they have in common is where they come from.
+	var op *net.OpError
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, os.ErrClosed) || errors.Is(err, context.Canceled) || errors.As(err, &op)
+}
+
+// come counts a peer's connections, by one more or one less, and returns how
+// many it has now. A peer that lost one and made another can have both for a
+// while, until the first is noticed to be dead.
+func (s *Server) come(peer transport.PeerID, n int) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.open[peer] += n
+	left := s.open[peer]
+	if left == 0 {
+		delete(s.open, peer)
+	}
+	return left
 }
 
 // handle runs one connection's conversation.
@@ -199,7 +216,12 @@ func (s *Server) handle(ctx context.Context, c transport.Conn) (err error) {
 	// How a connection ends says nothing of whether its client finished: one
 	// that gave up between two files closes exactly as one that has them
 	// all. Only DONE, below, says that.
-	defer func() { s.emit(ServerEvent{Kind: PeerGone, Peer: peer}) }()
+	s.come(peer, 1)
+	defer func() {
+		if s.come(peer, -1) == 0 {
+			s.emit(ServerEvent{Kind: PeerGone, Peer: peer})
+		}
+	}()
 
 	for {
 		if ctx.Err() != nil {

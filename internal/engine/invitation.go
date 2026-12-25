@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kirillleventcov/catdrop/internal/human"
 	"github.com/kirillleventcov/catdrop/internal/invite"
 	"github.com/kirillleventcov/catdrop/internal/transport"
 )
@@ -41,6 +42,7 @@ type publishOptions struct {
 	ttl    time.Duration
 	// recipients is how many people the invitation admits; 0 is no limit.
 	recipients int
+	em         *emitter
 }
 
 // publish turns a payload into the text a recipient is given.
@@ -49,7 +51,9 @@ type publishOptions struct {
 // broker stores a sealed copy it cannot read and counts the fetches. An
 // invitation for anyone cannot be counted, so it is handed out whole, as a
 // page address when there is a broker to serve the page and as a bare
-// catdrop1_ string otherwise.
+// catdrop1_ string otherwise. So is one that has to outlive what the broker
+// will keep: a short link would stop opening while the sender still promised
+// that it worked.
 func publish(ctx context.Context, o publishOptions) (*published, error) {
 	if o.broker == "" {
 		direct, err := invite.EncodeDirect(o.payload)
@@ -59,17 +63,7 @@ func publish(ctx context.Context, o publishOptions) (*published, error) {
 		return &published{text: direct, kind: "direct"}, nil
 	}
 	if o.recipients == 0 || o.recipients > maxBrokerUses {
-		direct, err := invite.EncodeDirect(o.payload)
-		if err != nil {
-			return nil, err
-		}
-		u, err := url.Parse(o.broker)
-		if err != nil {
-			return nil, fmt.Errorf("bad broker URL: %w", err)
-		}
-		u.Path = strings.TrimSuffix(u.Path, "/") + "/"
-		u.Fragment = direct
-		return &published{text: u.String(), kind: "direct"}, nil
+		return publishWhole(o)
 	}
 
 	key, err := invite.NewKey()
@@ -85,23 +79,43 @@ func publish(ctx context.Context, o publishOptions) (*published, error) {
 	if err != nil {
 		return nil, err
 	}
+	id, del := res.ID, res.DeleteToken
+	withdraw := func() {
+		// Deleting the stored ciphertext stops anyone NEW from fetching
+		// the invitation. It does not revoke the token for anyone who
+		// already did; only the sender's process exiting does that.
+		cctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		b.Delete(cctx, id, del)
+	}
+	if kept := res.Kept(o.ttl); kept < o.ttl.Truncate(time.Second) {
+		withdraw()
+		o.em.infof("%s keeps a short link for %s at most, and this invitation lasts longer, "+
+			"so here is the whole of it, which works for as long as this end does", o.broker, human.Duration(kept))
+		return publishWhole(o)
+	}
 	link, err := invite.URL(o.broker, res.ID, key)
+	if err != nil {
+		withdraw()
+		return nil, err
+	}
+	return &published{text: link, kind: "link", cancel: withdraw}, nil
+}
+
+// publishWhole hands out the whole invitation as a page address: nothing is
+// stored anywhere, and it works for as long as the sender does.
+func publishWhole(o publishOptions) (*published, error) {
+	direct, err := invite.EncodeDirect(o.payload)
 	if err != nil {
 		return nil, err
 	}
-	id, del := res.ID, res.DeleteToken
-	return &published{
-		text: link,
-		kind: "link",
-		cancel: func() {
-			// Deleting the stored ciphertext stops anyone NEW from fetching
-			// the invitation. It does not revoke the token for anyone who
-			// already did; only the sender's process exiting does that.
-			cctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			b.Delete(cctx, id, del)
-		},
-	}, nil
+	u, err := url.Parse(o.broker)
+	if err != nil {
+		return nil, fmt.Errorf("bad broker URL: %w", err)
+	}
+	u.Path = strings.TrimSuffix(u.Path, "/") + "/"
+	u.Fragment = direct
+	return &published{text: u.String(), kind: "direct"}, nil
 }
 
 // directFromText returns the catdrop1_ string inside s, if s is a direct
@@ -196,8 +210,8 @@ func resolve(ctx context.Context, text string, hc *http.Client, cache *invite.Ca
 	}
 	if left <= 0 {
 		if kept {
-			em.infof("this link is now used up at the broker; opening it again on this machine " +
-				"still works until the transfer completes")
+			em.infof("this link is used up now, but this machine can open it again " +
+				"until the transfer completes")
 		} else {
 			em.infof("this invitation has now been consumed and cannot be opened again")
 		}

@@ -526,6 +526,37 @@ func TestDrainWaitsForPeerAck(t *testing.T) {
 	t.Logf("Drain returned in %v", time.Since(start))
 }
 
+// TestDrainTurnsNewcomersAway is a recipient whose connection dropped, and who
+// makes it again just as the sender is stopping. It has to be closed on, not
+// served for a few seconds more and then left waiting.
+func TestDrainTurnsNewcomersAway(t *testing.T) {
+	t.Parallel()
+	region := relayRegion(t)
+	p := randFile(t, t.TempDir(), "f.bin", wire.ChunkSize)
+	m, srcs, err := dropfs.BuildManifest([]string{p}, dropfs.BuildOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := startServer(t, region, session.ServerConfig{Manifest: m, Sources: srcs})
+	id := transport.NewClientIdentity()
+	_, closeAll := h.dialAs(t, id)
+	closeAll()
+
+	dctx, dcancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer dcancel()
+	h.lis.Drain(dctx)
+	// The sender's process goes on for as long as Drain waits, so the tunnel
+	// is still there to be reached.
+	_, closeAll, err = h.tryDialAs(t, id)
+	if err == nil {
+		closeAll()
+		t.Fatal("a sender that is stopping took a new connection")
+	}
+	if !session.HungUp(err) {
+		t.Errorf("the recipient saw %v, want the other side hanging up", err)
+	}
+}
+
 // TestRecipientSeesErrorNotHangWhenSenderExits is the other half of the
 // sender-exit guarantee: when the sender goes away mid-session, the recipient
 // must find out, rather than blocking forever on an EOF that never arrives.

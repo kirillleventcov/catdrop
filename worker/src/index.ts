@@ -116,7 +116,10 @@ async function handlePut(req: Request, env: Env): Promise<Response> {
     .bind(id, ciphertext, expiresAt, maxUses, deleteHash)
     .run();
 
-  return json(env, 200, { id, delete_token: deleteToken });
+  // The lifetime granted, which may be shorter than the one asked for: a
+  // sender that is told can hand out something that lasts, and one that is
+  // not promises its recipient a link that dies early.
+  return json(env, 200, { id, delete_token: deleteToken, ttl });
 }
 
 /**

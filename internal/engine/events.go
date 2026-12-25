@@ -61,6 +61,12 @@ const (
 	// means there are files to download, "receive" means it accepts
 	// uploads), Files, TotalSize.
 	EvManifest = "manifest"
+	// EvStalled reports that nothing has crossed for a few seconds, though
+	// the connection is still there. The next EvProgress says it goes on.
+	EvStalled = "stalled"
+	// EvReconnecting reports that the connection dropped and is being made
+	// again, before each try. The next EvProgress says it goes on.
+	EvReconnecting = "reconnecting"
 	// EvSaved reports one downloaded file complete: File, Path.
 	EvSaved = "saved"
 	// EvUploaded reports one uploaded file complete: File.
@@ -200,12 +206,18 @@ const (
 	// CodeSetup: there is nowhere to rendezvous. No relay is named and no
 	// registry gave a list of nodes.
 	CodeSetup = "setup"
+	// CodeRelay: the relay cannot be reached, so nobody could open an
+	// invitation made with it.
+	CodeRelay = "relay"
 	// CodeInvitation: the invitation is not one, is incomplete, has been
 	// used up, or has expired at the broker.
 	CodeInvitation = "invitation"
 	// CodeUnreachable: the other side did not answer. A sender that has
 	// stopped looks exactly like this, by design.
 	CodeUnreachable = "unreachable"
+	// CodeLost: the connection dropped in the middle of a transfer and could
+	// not be made again. What a download has fetched is kept.
+	CodeLost = "lost"
 	// CodeDropBox: the invitation accepts files and offers none; it was
 	// opened to download from.
 	CodeDropBox = "dropbox"
