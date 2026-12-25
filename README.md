@@ -351,21 +351,22 @@ browser, served from your own machine, with three tabs.
 - **Send.** Add files and folders with the system's file dialog, say who the
   invitation is for (one person, a number of people, or anyone who has it) and
   how long it lasts, and create it. The invitation appears as a ticket: the
-  link or code to copy, one slot for each person it admits that fills as they
-  connect and finish, and the time it has left. "Stop sharing" ends it at
-  once.
+  link or code to copy, a QR code to open it on a phone, one slot for each
+  person it admits that fills as they connect and finish, and the time it has
+  left. "Stop sharing" ends it at once. Under "More options" are a note for the
+  recipient and `--allow`'s list of the only people to admit.
 - **Receive.** Paste an invitation. You see what is offered, and the sender's
   own description of it, before anything is downloaded, and choose where to
-  save it. A download you stop keeps what arrived; "Try again" resumes it. If
-  the invitation turns out to be someone's inbox, the same screen asks which
-  files to put in it.
+  save it. A dropped connection is made again by itself, and a download you
+  stop keeps what arrived; "Resume download" goes on with it. If the invitation
+  turns out to be to an inbox, the same screen asks which files to put in it.
 - **Inbox.** Choose a folder, hand out the invitation, and watch files
   arrive.
 
 Settings holds what `catdrop config` holds: the lists of public nodes you
-trust, a relay of your own, the download folder, and whether transfers are
-private unless you say otherwise. With nothing configured, the first screen
-says what is missing and takes you there.
+trust, a relay of your own, the download folder, whether transfers are private
+unless you say otherwise, and this computer's public key. With nothing
+configured, the first screen says what is missing and takes you there.
 
 The page is the only thing the app serves, and only to you. It listens on
 `127.0.0.1` on a port chosen at start, and every request must carry a secret

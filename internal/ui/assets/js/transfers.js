@@ -5,8 +5,8 @@
 // Everything shown here that the other side chose (file names, the sender's
 // description, error text) goes in as text only.
 
-import { h, text, attr, toggle, replace, keyed, progressBar } from './dom.js';
-import { post } from './api.js';
+import { h, svg, text, attr, toggle, replace, keyed, progressBar } from './dom.js';
+import { get, post } from './api.js';
 import * as fmt from './format.js';
 import { PathPicker } from './pickers.js';
 
@@ -18,9 +18,12 @@ export class TransferList {
     this.app = app;
     this.items = new Map();
     this.list = h('div', { class: 'board-list' });
-    this.empty = h('div', { class: 'board-empty' },
-      h('p', { class: 'board-empty-title', text: 'Nothing is being sent or received.' }),
-      h('p', { text: 'Invitations you create show up here. Each one works only while it is shown as active and catdrop is running, and nothing you send is kept anywhere in between.' }));
+    // Where the first ticket will be, before there is one.
+    this.empty = h('div', { class: 'ghost' },
+      h('div', { class: 'ghost-main' },
+        h('p', { class: 'ghost-title', text: 'Your invitations appear here' }),
+        h('p', { text: 'Create one and give it to someone. It works for as long as you see it here and catdrop is running, and what you send is kept nowhere in between.' })),
+      h('div', { class: 'ghost-stub', 'aria-hidden': 'true' }, h('span', { class: 'slot' })));
     this.el = h('section', { class: 'board', 'aria-labelledby': 'board-h' },
       h('h2', { id: 'board-h', class: 'visually-hidden', text: 'Transfers' }),
       this.empty, this.list);
@@ -199,7 +202,7 @@ class TicketItem {
     toggle(this.el, 'is-ended', ended);
 
     text(this.kindLine, inbox ? 'Inbox invitation' : 'Invitation');
-    text(this.title, inbox ? `Files go to ${fmt.base(t.dir)}` : offerTitle(t));
+    text(this.title, inbox ? `Files go to ${fmt.folderName(t.dir)}` : offerTitle(t));
 
     // The middle of the ticket: what is being prepared, then the invitation.
     if (!t.invitation) {
@@ -267,11 +270,38 @@ class TicketItem {
     }
     const copy = btn('Copy invitation', () => this.copy(copy), 'btn btn-on-ticket');
     copy.dataset.autofocus = '';
-    el.append(copy, stop);
+    // Only a link can be opened by a phone's camera.
+    const phone = /^https?:/.test(this.t.invitation) ? this.phoneCode() : null;
+    el.append(...[copy, phone?.button, stop, phone?.panel].filter(Boolean));
     return (t) => {
       stop.disabled = !!t.stopping;
       text(stop, t.stopping ? 'Stopping…' : 'Stop sharing');
     };
+  }
+
+  // phoneCode is the link as a QR code, drawn when first asked for.
+  phoneCode() {
+    const panel = h('div', { class: 'qr', hidden: true });
+    const button = btn('Show QR code', () => act(button, this.actionErr, async () => {
+      if (panel.hidden && !panel.children.length) {
+        const { rows, quiet } = await get(`/api/transfers/${this.id}/qr`);
+        const size = rows.length + 2 * quiet;
+        // One path of unit squares, so that no seams show between them.
+        let d = '';
+        rows.forEach((row, y) => {
+          for (const m of row.matchAll(/1+/g)) d += `M${m.index + quiet} ${y + quiet}h${m[0].length}v1h-${m[0].length}z`;
+        });
+        panel.append(
+          svg('svg', { class: 'qr-code', viewBox: `0 0 ${size} ${size}`, 'shape-rendering': 'crispEdges', role: 'img', 'aria-label': 'QR code of the invitation link' },
+            svg('rect', { width: size, height: size, fill: '#fff' }), svg('path', { d, fill: '#000' })),
+          h('p', { class: 'qr-note', text: 'Point a phone’s camera at it to open the link there. Whoever scans it holds the invitation.' }));
+      }
+      panel.hidden = !panel.hidden;
+      attr(button, 'aria-expanded', panel.hidden ? 'false' : 'true');
+      text(button, panel.hidden ? 'Show QR code' : 'Hide QR code');
+    }), 'btn btn-on-ticket-quiet');
+    attr(button, 'aria-expanded', 'false');
+    return { button, panel };
   }
 
   // confirmStop asks first when someone is part-way through receiving, since
@@ -286,10 +316,12 @@ class TicketItem {
     const who = busy.length === 1 ? `Person ${busy[0].n} is` : `${busy.length} people are`;
     const box = h('div', { class: 'confirm', role: 'group', 'aria-label': 'Confirm stop' },
       h('p', { text: `${who} still receiving. Stopping cuts them off, and the invitation stops working for good.` }));
-    const yes = btn('Stop sharing', () => { box.remove(); for (const c of el.children) c.hidden = false; doStop(); }, 'btn btn-on-ticket');
-    const no = btn('Keep sharing', () => { box.remove(); for (const c of el.children) c.hidden = false; stop.focus(); }, 'btn btn-on-ticket-quiet');
+    const others = [...el.children].filter((c) => !c.hidden);
+    const back = () => { box.remove(); for (const c of others) c.hidden = false; };
+    const yes = btn('Stop sharing', () => { back(); doStop(); }, 'btn btn-on-ticket');
+    const no = btn('Keep sharing', () => { back(); stop.focus(); }, 'btn btn-on-ticket-quiet');
     box.append(h('div', { class: 'btn-row' }, yes, no));
-    for (const c of el.children) c.hidden = true;
+    for (const c of others) c.hidden = true;
     el.append(box);
     no.focus();
   }
@@ -446,14 +478,20 @@ class TicketItem {
         if (inbox) {
           if (busy.length) return 'Someone is sending you files.';
           if (t.received_count) return `${fmt.files(t.received_count)} received so far.`;
-          return admits === 1 ? 'Waiting for files. Give the invitation to the person who will send them.' : 'Waiting for files. Anyone you give the invitation to can send you some.';
+          return admits === 1 ? 'Waiting for files. Give the invitation to the person who will send them.'
+            : admits === 0 ? 'Waiting for files. Anyone you give the invitation to can send you some.'
+              : `Waiting for files. The first ${admits} people to open the invitation can send you some.`;
         }
         if (!peers.length) {
           return admits === 1 ? 'Waiting for the person to open it. Copy the invitation and give it to them.'
             : admits === 0 ? 'Waiting for people to open it. Anyone you give it to can.'
               : `Waiting for people to open it. The first ${admits} to do so are the only ones it serves.`;
         }
-        if (admits === 1) return done ? 'They have everything.' : 'Sending now. Keep catdrop open until it finishes.';
+        if (admits === 1) {
+          if (done) return 'They have everything.';
+          if (!busy.length) return 'They left before it finished. The invitation still works for them, and picks up where they stopped.';
+          return busy[0].total ? 'Sending now. Keep catdrop open until it finishes.' : 'They have opened it, and are looking at what you sent.';
+        }
         if (admits === 0) return `${plural(done, 'person has', 'people have')} everything. Still open to anyone with the invitation.`;
         return `${done} of ${admits} have everything.`;
       case 'ended': return this.endLine(t);
@@ -466,7 +504,7 @@ class TicketItem {
     const inbox = t.kind === 'inbox';
     switch (e.reason) {
       case 'complete':
-        return inbox ? `Done. What they sent is in the folder ${fmt.base(t.dir)}, and the invitation no longer works.`
+        return inbox ? `Done. What they sent is in ${fmt.tilde(t.dir)}, and the invitation no longer works.`
           : 'Done. Everyone it was for has the files, and the invitation no longer works.';
       case 'expired':
         return `Expired at ${new Date(e.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}. The invitation no longer works.`;
@@ -474,6 +512,7 @@ class TicketItem {
         return 'You stopped sharing. The invitation no longer works.';
     }
     if (e.problem === 'setup') return 'catdrop has no relay to meet the other person through. Set one up in Settings, then try again.';
+    if (e.problem === 'relay') return `${sentence(e.message)} Check the relay in Settings, or try again in a while.`;
     return `Could not share: ${sentence(e.message || 'catdrop stopped without saying why')}`;
   }
 
@@ -533,7 +572,8 @@ class FetchItem {
     text(this.kindLine, put ? 'Upload to someone’s inbox' : t.phase === 'dropbox' ? 'Someone’s inbox' : 'Download');
     text(this.title, this.titleText(t));
 
-    if (t.hint) {
+    // A note that only counts the files says what the title says.
+    if (t.hint && t.hint !== this.title.textContent) {
       replace(this.hint, h('span', { class: 'their-words-label', text: 'The sender’s description' }), ' ', h('q', { text: t.hint }));
       this.hint.hidden = false;
     } else {
@@ -542,7 +582,8 @@ class FetchItem {
 
     const e = t.end || {};
     const key = t.phase === 'ended' ? `ended:${e.reason}:${e.problem || ''}:${e.message === 'cancelled' ? 'declined' : ''}` : t.phase;
-    if (t.phase === 'receiving' || t.phase === 'uploading') this.speed.add(t.overall_done || 0);
+    if (t.held === 'reconnecting') this.speed.reset();
+    else if (t.phase === 'receiving' || t.phase === 'uploading') this.speed.add(t.overall_done || 0);
     this.body.show(key, (el) => this.build(el, t), t);
     this.notes.update(t);
     this.announce(t);
@@ -562,7 +603,7 @@ class FetchItem {
   build(el, t) {
     const id = this.id;
     const stop = (label) => btn(label, (ev) => act(ev.currentTarget, this.err, () => post(`/api/transfers/${id}/stop`)));
-    const dismiss = () => btn('Dismiss', (ev) => act(ev.currentTarget, this.err, () => post(`/api/transfers/${id}/dismiss`)), 'btn btn-quiet');
+    const dismiss = (cls = 'btn btn-quiet') => btn('Dismiss', (ev) => act(ev.currentTarget, this.err, () => post(`/api/transfers/${id}/dismiss`)), cls);
     const retry = (label) => {
       const b = btn(label, (ev) => act(ev.currentTarget, this.err, () => post(`/api/transfers/${id}/retry`)), 'btn btn-primary');
       b.dataset.autofocus = '';
@@ -589,10 +630,10 @@ class FetchItem {
     }
 
     // Ended.
-    const files = fileList(t, { done: true });
+    const files = fileList(t, { done: e.reason === 'complete' });
     if (e.reason === 'complete') {
       if (t.kind === 'put') {
-        el.append(say(`Uploaded ${fmt.files(t.uploaded)}. They are in the other person’s inbox now.`), files.el, h('div', { class: 'btn-row' }, dismiss()));
+        el.append(say(`Uploaded ${fmt.files(t.uploaded)}. ${t.uploaded === 1 ? 'It is' : 'They are'} in the other person’s inbox now.`), files.el, h('div', { class: 'btn-row' }, dismiss('btn')));
       } else {
         const show = btn('Show in folder', (ev) => act(ev.currentTarget, this.err, () => post(`/api/transfers/${id}/reveal`, { index: -1 })), 'btn btn-primary');
         show.dataset.autofocus = '';
@@ -601,7 +642,7 @@ class FetchItem {
       return files.update;
     }
     if (e.reason === 'interrupted' && e.message === 'cancelled') {
-      el.append(say('You declined. Nothing was saved.'), h('div', { class: 'btn-row' }, dismiss()));
+      el.append(say('You declined. Nothing was saved.'), h('div', { class: 'btn-row' }, dismiss('btn')));
       return null;
     }
     if (e.reason === 'interrupted') {
@@ -622,6 +663,11 @@ class FetchItem {
       case 'unreachable':
         msg = t.kind === 'put' ? 'Could not reach their inbox. They may have closed it, or it expired.' : 'Could not reach the sender. They may have stopped sharing, or the invitation expired.';
         break;
+      case 'lost':
+        msg = t.kind === 'put'
+          ? 'The connection to their inbox was lost, and it does not answer any more. They may have closed it, or their computer may be asleep or offline.'
+          : 'The connection to the sender was lost, and they do not answer any more. They may have stopped sharing, or their computer may be asleep or offline.';
+        break;
       case 'invitation':
         msg = 'That invitation could not be opened. Check that you copied all of it, and that it has not been opened already.';
         again = '';
@@ -630,20 +676,27 @@ class FetchItem {
         msg = 'This invitation offers files rather than taking them. Open it from Receive to download them.';
         again = '';
         break;
+      case 'relay':
+        msg = `${sentence(e.message)} Check the relay in Settings, or try again in a while.`;
+        break;
       default:
         msg = `${t.kind === 'put' ? 'The upload' : 'The download'} stopped: ${sentence(e.message || 'catdrop stopped without saying why')}`;
     }
     el.append(say(msg, 'item-status is-error'));
-    if (t.dir && t.kind === 'get') el.append(say('Anything that arrived is kept, and trying again resumes from there.', 'hint'));
-    el.append(h('div', { class: 'btn-row' }, again ? retry(again) : null, dismiss()));
+    if (t.dir && t.kind === 'get') {
+      el.append(say(e.problem === 'lost'
+        ? 'What arrived is kept. Trying again goes on from there if they are still sharing, and so does a new invitation for the same files, saved to the same folder.'
+        : 'Anything that arrived is kept, and trying again resumes from there.', 'hint'));
+    }
+    el.append(h('div', { class: 'btn-row' }, again ? retry(again) : null, dismiss(again ? undefined : 'btn')));
     return null;
   }
 
   buildOffer(el, t) {
     const files = fileList(t, {});
     const dest = this.app.settings.effective_download_dir || '';
-    const destName = fmt.base(dest) || 'Downloads';
-    const where = h('p', { class: 'save-where' }, 'Saves to ', h('strong', { text: destName }), h('span', { class: 'folder-path', text: ` ${fmt.tilde(dest)}` }));
+    const destName = fmt.folderName(dest) || 'Downloads';
+    const where = h('p', { class: 'save-where' }, 'Saves to ', h('strong', { text: destName }), h('span', { class: 'folder-path', text: ` ${fmt.shortPath(dest)}` }));
     const accept = (dir, b) => act(b, this.err, () => post(`/api/transfers/${this.id}/accept`, { dir }));
     const save = btn(`Save to ${destName}`, (ev) => accept(dest, ev.currentTarget), 'btn btn-primary');
     save.dataset.autofocus = '';
@@ -676,7 +729,7 @@ class FetchItem {
         b.disabled = false;
       }
     });
-    const decline = btn('Decline', (ev) => act(ev.currentTarget, this.err, () => post(`/api/transfers/${this.id}/stop`)), 'btn btn-quiet');
+    const decline = btn('Decline', (ev) => act(ev.currentTarget, this.err, () => post(`/api/transfers/${this.id}/stop`)));
     el.append(files.el, where, h('div', { class: 'btn-row' }, save, other, decline), typed);
     return files.update;
   }
@@ -694,11 +747,16 @@ class FetchItem {
       const total = t.overall_total || t.total_size || 0;
       const done = t.overall_done || 0;
       text(amount, `${fmt.bytes(done)} of ${fmt.bytes(total)}`);
-      const bps = this.speed.bytesPerSecond;
+      const bps = t.held ? 0 : this.speed.bytesPerSecond;
       text(speed, bps ? fmt.rate(bps) : '');
       text(left, bps ? fmt.timeLeft(this.speed.secondsLeft(total, done)) : '');
       bar.set(total ? done / total : 0, `${Math.floor(total ? (done / total) * 100 : 0)}%, ${fmt.bytes(done)} of ${fmt.bytes(total)}`);
-      text(now, t.current?.file ? `${put ? 'Uploading' : 'Receiving'} ${t.current.file}` : t.stopping ? 'Stopping…' : '');
+      const them = put ? 'their inbox' : 'the sender';
+      toggle(now, 'is-held', Boolean(t.held) && !t.stopping);
+      text(now, t.stopping ? 'Stopping…'
+        : t.held === 'reconnecting' ? `The connection dropped. Reaching ${them} again…`
+        : t.held ? 'Nothing has come through for a few seconds. Their computer or the connection may be held up.'
+        : t.current?.file ? `${put ? 'Uploading' : 'Receiving'} ${t.current.file}` : '');
       files.update(t);
     };
   }
@@ -721,7 +779,7 @@ class FetchItem {
 
   announce(t) {
     const e = t.end || {};
-    const key = `${t.phase}:${e.reason || ''}`;
+    const key = t.held === 'reconnecting' ? 'reconnecting' : `${t.phase}:${e.reason || ''}`;
     if (key === this.said) return;
     const before = this.said;
     this.said = key;
@@ -735,7 +793,7 @@ class FetchItem {
       'ended:interrupted': 'Stopped.',
       'ended:error': t.kind === 'put' ? 'The upload failed.' : 'The download failed.',
     };
-    const m = msgs[t.phase] || msgs[`${t.phase}:${e.reason}`];
+    const m = key === 'reconnecting' ? 'The connection dropped. Reconnecting.' : msgs[t.phase] || msgs[`${t.phase}:${e.reason}`];
     if (m) this.app.announce(m);
   }
 }

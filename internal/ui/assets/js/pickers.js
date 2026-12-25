@@ -203,8 +203,8 @@ export class FolderField {
 
   set(p, notify = true) {
     this.value = p || '';
-    text(this.name, p ? fmt.base(p) : 'No folder chosen');
-    text(this.path, p ? fmt.tilde(p) : '');
+    text(this.name, p ? fmt.folderName(p) : 'No folder chosen');
+    text(this.path, p ? fmt.shortPath(p) : '');
     if (notify) this.onChange(this.value);
   }
 

@@ -1,18 +1,22 @@
 // Numbers and times, the way a person reads them.
 
-const units = ['kB', 'MB', 'GB', 'TB', 'PB'];
+const units = ['kB', 'MB', 'GB', 'TB', 'PB', 'EB'];
 
+// bytes writes a size as every catdrop client does: in thousands, to one
+// decimal below a hundred. testdata/size-vectors.json holds them to it.
 export function bytes(n) {
   n = Number(n) || 0;
   if (n < 1000) return n === 1 ? '1 byte' : `${n} bytes`;
-  let v = n;
-  let u = -1;
-  do {
-    v /= 1000;
+  let div = 1000;
+  let u = 0;
+  // The unit is chosen after rounding, so that 999,950 bytes is 1 MB and
+  // never 1000 kB.
+  while (u < units.length - 1 && Math.floor((n + div / 2) / div) >= 1000) {
+    div *= 1000;
     u++;
-  } while (v >= 1000 && u < units.length - 1);
-  const s = v < 100 ? v.toFixed(1).replace(/\.0$/, '') : Math.round(v).toString();
-  return `${s} ${units[u]}`;
+  }
+  const tenths = Math.floor((n + div / 20) / (div / 10));
+  return `${tenths >= 1000 ? Math.floor((n + div / 2) / div) : tenths / 10} ${units[u]}`;
 }
 
 export function rate(bytesPerSecond) {
@@ -80,6 +84,18 @@ export function tilde(p) {
   return p;
 }
 
+// folderName is what to call a folder: its own name, except for the home
+// folder, whose name is the person's and says nothing.
+export function folderName(p) {
+  return p && p === home ? 'Home folder' : base(p);
+}
+
+// shortPath shortens a path under the home folder, and leaves the home folder
+// itself in full: a lone ~ says little.
+export function shortPath(p) {
+  return p === home ? p : tilde(p);
+}
+
 // base is the last part of a path.
 export function base(p) {
   if (!p) return '';
@@ -105,6 +121,9 @@ export class Speed {
     this.samples.push([now, done]);
     while (this.samples.length > 2 && now - this.samples[0][0] > 5000) this.samples.shift();
   }
+
+  // reset forgets the past, so that a pause does not count as slowness.
+  reset() { this.samples = []; }
 
   // bytesPerSecond is 0 until there are enough samples to say.
   get bytesPerSecond() {

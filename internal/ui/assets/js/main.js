@@ -1,7 +1,7 @@
 // catdrop's window: what you start on the left, what is happening on the
 // right, and the settings behind a button.
 
-import { h, text, replace } from './dom.js';
+import { h, svg, text, replace } from './dom.js';
 import { takeToken, get, stream } from './api.js';
 import { setHome } from './format.js';
 import { SendForm, ReceiveForm, InboxForm } from './compose.js';
@@ -11,8 +11,16 @@ import { SettingsView } from './settings.js';
 const root = document.getElementById('app');
 const announcer = document.getElementById('announcer');
 
+// mark is catdrop's sign: the ticket, with its notches and perforation.
+function mark() {
+  return svg('svg', { class: 'mark', viewBox: '0 0 32 32', 'aria-hidden': 'true' },
+    svg('path', { class: 'mark-stock', d: 'M4 7h24v6a3 3 0 0 0 0 6v6H4v-6a3 3 0 0 0 0-6z' }),
+    svg('path', { class: 'mark-perf', d: 'M20 9v14', 'stroke-width': 1.5, 'stroke-dasharray': '2 2' }));
+}
+
 function fatal(title, body) {
   replace(root, h('main', { class: 'fatal' },
+    h('p', { class: 'wordmark' }, mark(), 'catdrop'),
     h('h1', { class: 'fatal-title', text: title }),
     h('p', { text: body })));
 }
@@ -25,8 +33,9 @@ class App {
 
     this.banner = h('p', { class: 'banner', role: 'status', hidden: true });
     this.settingsBtn = h('button', { type: 'button', class: 'btn btn-quiet', text: 'Settings', onclick: () => this.openSettings() });
+    this.dropNote = h('p', { class: 'banner', role: 'status', hidden: true });
     const top = h('header', { class: 'topbar' },
-      h('p', { class: 'wordmark', text: 'catdrop' }),
+      h('p', { class: 'wordmark' }, mark(), 'catdrop'),
       this.settingsBtn);
 
     // Tabs: the three things to start.
@@ -55,8 +64,31 @@ class App {
     this.settingsView = null;
     this.settingsHolder = h('div', { class: 'settings-holder', hidden: true });
 
-    replace(root, h('div', { class: 'shell' }, top, this.banner, h('main', { class: 'main' }, this.desk, this.settingsHolder)));
+    replace(root, h('div', { class: 'shell' }, top, this.banner, this.dropNote, h('main', { class: 'main' }, this.desk, this.settingsHolder)));
     this.selectTab(sessionStorage.getItem('catdrop.tab') || 'send', false);
+    this.guardDrops();
+  }
+
+  // guardDrops keeps a file dropped on the window from replacing it, which is
+  // what a browser does with one by default. The page cannot take the file
+  // either: a browser hands over what is in it and never where it is, and
+  // catdrop sends files from where they are.
+  guardDrops() {
+    const isFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
+    window.addEventListener('dragover', (e) => {
+      if (!isFiles(e)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'none';
+    });
+    let timer;
+    window.addEventListener('dragenter', (e) => {
+      if (!isFiles(e)) return;
+      text(this.dropNote, `This window cannot take a dropped file, because a browser does not say where the file is. Use ${this.settings.dialogs ? 'Add files… or Add folder…' : 'its full path'} instead.`);
+      this.dropNote.hidden = false;
+      clearTimeout(timer);
+      timer = setTimeout(() => { this.dropNote.hidden = true; }, 8000);
+    });
+    window.addEventListener('drop', (e) => { if (isFiles(e)) e.preventDefault(); });
   }
 
   selectTab(k, focus) {

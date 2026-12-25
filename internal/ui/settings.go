@@ -17,7 +17,9 @@ import (
 
 	"github.com/kirillleventcov/catdrop/internal/config"
 	"github.com/kirillleventcov/catdrop/internal/engine"
+	"github.com/kirillleventcov/catdrop/internal/hop"
 	"github.com/kirillleventcov/catdrop/internal/registry"
+	"github.com/kirillleventcov/catdrop/internal/via"
 )
 
 // settingsView is the saved settings as the page shows them.
@@ -31,11 +33,9 @@ type settingsView struct {
 	Private     bool           `json:"private"`
 	Registries  []registryView `json:"registries"`
 
-	// Node, Hops and Via are set with 'catdrop config'; the page only
-	// mentions them.
-	Node string   `json:"node,omitempty"`
-	Hops []string `json:"hops,omitempty"`
-	Via  string   `json:"via,omitempty"`
+	Node string `json:"node"`
+	Hops string `json:"hops"`
+	Via  string `json:"via"`
 
 	// EffectiveDownloadDir is where a download goes when nobody says.
 	EffectiveDownloadDir string `json:"effective_download_dir"`
@@ -76,7 +76,7 @@ func (s *Server) view(cfg *config.Config) settingsView {
 		Private:     cfg.Private,
 		Registries:  []registryView{},
 		Node:        cfg.Node,
-		Hops:        cfg.Hops,
+		Hops:        strings.Join(cfg.Hops, ", "),
 		Via:         cfg.Via,
 		Home:        home,
 		Ready:       len(cfg.Relay) > 0 || cfg.RelayRegion != "" || len(s.registries(cfg)) > 0,
@@ -128,6 +128,9 @@ type settingsRequest struct {
 	CA          *string `json:"ca"`
 	DownloadDir *string `json:"download_dir"`
 	Private     *bool   `json:"private"`
+	Node        *string `json:"node"`
+	Hops        *string `json:"hops"`
+	Via         *string `json:"via"`
 }
 
 // fieldError names the setting a problem is with, so the page can show it
@@ -153,7 +156,7 @@ func (s *Server) handleSetSettings(w http.ResponseWriter, r *http.Request) {
 	if err := applySettings(cfg, req); err != nil {
 		var fe *fieldError
 		if errors.As(err, &fe) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": sentence(fe.msg), "field": fe.field})
+			writeField(w, fe.field, fe.msg)
 			return
 		}
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -164,6 +167,11 @@ func (s *Server) handleSetSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, s.view(cfg))
+}
+
+// writeField refuses a request because of one field, and names it.
+func writeField(w http.ResponseWriter, field, msg string) {
+	writeJSON(w, http.StatusBadRequest, map[string]string{"error": sentence(msg), "field": field})
 }
 
 func applySettings(cfg *config.Config, req settingsRequest) error {
@@ -249,6 +257,27 @@ func applySettings(cfg *config.Config, req settingsRequest) error {
 	}
 	if req.Private != nil {
 		cfg.Private = *req.Private
+	}
+	if req.Node != nil {
+		cfg.Set("node", *req.Node)
+	}
+	if req.Hops != nil {
+		v := strings.TrimSpace(*req.Hops)
+		if v != "" {
+			if _, err := hop.ParseList(v); err != nil {
+				return &fieldError{"hops", "give the hops' hostnames in order, with commas between them, such as hop1.example, hop2.example"}
+			}
+		}
+		cfg.Set("hops", v)
+	}
+	if req.Via != nil {
+		v := strings.TrimSpace(*req.Via)
+		if v != "" {
+			if _, err := via.Parse(v); err != nil {
+				return &fieldError{"via", "give the proxy's address, such as socks5://127.0.0.1:9050 for Tor"}
+			}
+		}
+		cfg.Set("via", v)
 	}
 	return nil
 }
@@ -381,10 +410,15 @@ type nodeView struct {
 	Relay      string `json:"relay"`
 	Hop        bool   `json:"hop"`
 	ShortLinks bool   `json:"short_links"`
+	// LatencyMS is how long the relay took to answer, when that was asked
+	// for; Silent says it did not.
+	LatencyMS int64 `json:"latency_ms,omitempty"`
+	Silent    bool  `json:"silent,omitempty"`
 }
 
 // handleNodes lists the public nodes the registries offer. ?refresh=1
-// fetches every registry again instead of using what is kept.
+// fetches every registry again instead of using what is kept, and measures how
+// long each relay takes to answer.
 func (s *Server) handleNodes(w http.ResponseWriter, r *http.Request) {
 	s.settingsMu.Lock()
 	cfg, err := s.loadSettings()
@@ -394,9 +428,12 @@ func (s *Server) handleNodes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := struct {
-		Nodes    []nodeView `json:"nodes"`
-		Warnings []string   `json:"warnings,omitempty"`
-		Error    string     `json:"error,omitempty"`
+		Nodes []nodeView `json:"nodes"`
+		// Untimed says the relays were not asked to answer, because that
+		// would show them the address that Private is set to hide.
+		Untimed  bool     `json:"untimed,omitempty"`
+		Warnings []string `json:"warnings,omitempty"`
+		Error    string   `json:"error,omitempty"`
 	}{Nodes: []nodeView{}}
 	refs := s.registries(cfg)
 	if len(refs) == 0 {
@@ -405,19 +442,42 @@ func (s *Server) handleNodes(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
+	refresh := r.URL.Query().Get("refresh") == "1"
 	n := engine.Network{Registries: refs, Via: cfg.Via, CA: cfg.CA}
-	nodes, err := n.Nodes(ctx, r.URL.Query().Get("refresh") == "1", func(format string, a ...any) {
+	nodes, err := n.Nodes(ctx, refresh, func(format string, a ...any) {
 		out.Warnings = append(out.Warnings, fmt.Sprintf(format, a...))
 	})
 	if err != nil {
 		out.Error = trimPrefix(err.Error())
 	}
 	sort.Slice(nodes, func(i, j int) bool { return nodes[i].Name < nodes[j].Name })
-	for _, n := range nodes {
-		out.Nodes = append(out.Nodes, nodeView{Name: n.Name, Operator: n.Operator, Country: n.Country,
-			Relay: n.RelayAddr(), Hop: n.Hop != "", ShortLinks: n.Broker != ""})
+	for _, node := range nodes {
+		out.Nodes = append(out.Nodes, nodeView{Name: node.Name, Operator: node.Operator, Country: node.Country,
+			Relay: node.RelayAddr(), Hop: node.Hop != "", ShortLinks: node.Broker != ""})
+	}
+	out.Untimed = refresh && cfg.Private && cfg.Via == ""
+	if refresh && !out.Untimed {
+		results, _ := n.TimeNodes(ctx, nodes) // a proxy it cannot use has failed Nodes already
+		for i, res := range results {
+			if res.Err != nil {
+				out.Nodes[i].Silent = true
+			} else {
+				out.Nodes[i].LatencyMS = max(1, res.Latency.Round(time.Millisecond).Milliseconds())
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// handleKey returns this machine's public key, for giving to somebody who
+// wants to send to nobody else. As with 'catdrop key', it is made on first use.
+func (s *Server) handleKey(w http.ResponseWriter, r *http.Request) {
+	id, _, err := engine.LoadOrCreateIdentity(s.opts.IdentityPath)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not read this computer's key: "+trimPrefix(err.Error()))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"key": string(id.PeerKey())})
 }
 
 // trimPrefix drops the "package: " the lower layers start errors with.

@@ -31,6 +31,14 @@ function add(el, children) {
   }
 }
 
+// svg makes an SVG element, for the few things drawn rather than written.
+export function svg(tag, attrs, ...children) {
+  const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [k, v] of Object.entries(attrs || {})) el.setAttribute(k, String(v));
+  add(el, children);
+  return el;
+}
+
 // replace swaps an element's children for new ones.
 export function replace(el, ...children) {
   el.replaceChildren();

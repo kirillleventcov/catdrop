@@ -11,9 +11,12 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kirillleventcov/catdrop/internal/desktop"
 	"github.com/kirillleventcov/catdrop/internal/engine"
+	"github.com/kirillleventcov/catdrop/internal/qr"
+	"github.com/kirillleventcov/catdrop/internal/transport"
 )
 
 // Bounds on what the page may ask for.
@@ -23,6 +26,8 @@ const (
 	maxExpire     = 7 * 24 * time.Hour
 	maxInvitation = 8 << 10
 	maxRecipients = 1000
+	maxHint       = 200 // characters
+	maxAllow      = 50  // keys
 )
 
 // args returns the arguments every child starts with.
@@ -51,6 +56,10 @@ type sendRequest struct {
 	Recipients int   `json:"recipients"`
 	Private    bool  `json:"private"`
 	Expire     int64 `json:"expire"` // seconds; 0 is the default
+	// Hint replaces the description the recipient sees before connecting.
+	Hint string `json:"hint"`
+	// Allow is the public keys of the only recipients to admit.
+	Allow []string `json:"allow"`
 }
 
 func (s *Server) handleSend(w http.ResponseWriter, r *http.Request) {
@@ -78,6 +87,22 @@ func (s *Server) handleSend(w http.ResponseWriter, r *http.Request) {
 	} else {
 		args = append(args, "--to="+strconv.Itoa(req.Recipients))
 	}
+	hint, err := cleanHint(req.Hint)
+	if err != nil {
+		writeField(w, "hint", err.Error())
+		return
+	}
+	if hint != "" {
+		args = append(args, "--hint="+hint)
+	}
+	allow, err := checkKeys(req.Allow)
+	if err != nil {
+		writeField(w, "allow", err.Error())
+		return
+	}
+	if len(allow) > 0 {
+		args = append(args, "--allow="+strings.Join(allow, ","))
+	}
 	args = append(append(args, "--"), paths...)
 
 	t := &Transfer{Kind: KindSend, Phase: PhaseStarting, Recipients: req.Recipients, Anyone: req.Recipients == 0,
@@ -85,11 +110,51 @@ func (s *Server) handleSend(w http.ResponseWriter, r *http.Request) {
 	s.startNew(w, t, args, nil)
 }
 
+// cleanHint tidies the description a sender typed.
+func cleanHint(s string) (string, error) {
+	s = strings.Join(strings.Fields(s), " ")
+	if utf8.RuneCountInString(s) > maxHint {
+		return "", fmt.Errorf("a description can be up to %d characters long", maxHint)
+	}
+	return s, nil
+}
+
+// checkKeys checks the public keys an invitation is to be limited to, so that
+// a mistyped one is caught beside the field it was typed into.
+func checkKeys(keys []string) ([]string, error) {
+	var out []string
+	for _, k := range keys {
+		k = strings.TrimSpace(k)
+		if k == "" {
+			continue
+		}
+		if _, err := transport.PeerKey(k).Raw(); err != nil {
+			return nil, fmt.Errorf("%q is not a public key. One starts with nodekey: and is shown in the other person's settings", clip(k, 24))
+		}
+		out = append(out, k)
+	}
+	if len(out) > maxAllow {
+		return nil, fmt.Errorf("an invitation can be limited to %d keys at most", maxAllow)
+	}
+	return out, nil
+}
+
+func clip(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n]) + "…"
+	}
+	return s
+}
+
 type inboxRequest struct {
-	Dir     string `json:"dir"`
-	Anyone  bool   `json:"anyone"`
-	Private bool   `json:"private"`
-	Expire  int64  `json:"expire"`
+	Dir string `json:"dir"`
+	// Recipients is how many people may put files in; 0 is one.
+	Recipients int   `json:"recipients"`
+	Anyone     bool  `json:"anyone"`
+	Private    bool  `json:"private"`
+	Expire     int64 `json:"expire"`
+	// Hint is the description people see before connecting.
+	Hint string `json:"hint"`
 }
 
 func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request) {
@@ -107,11 +172,25 @@ func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if req.Recipients < 0 || req.Recipients > maxRecipients {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("an inbox can take files from 1 to %d people, or anyone", maxRecipients))
+		return
+	}
+	hint, err := cleanHint(req.Hint)
+	if err != nil {
+		writeField(w, "hint", err.Error())
+		return
+	}
 	args := append(s.args("inbox", req.Private), exp)
-	recipients := 1
+	recipients := max(1, req.Recipients)
 	if req.Anyone {
 		args = append(args, "--anyone")
 		recipients = 0
+	} else {
+		args = append(args, "--to="+strconv.Itoa(recipients))
+	}
+	if hint != "" {
+		args = append(args, "--hint="+hint)
 	}
 	args = append(args, "--", dir)
 	t := &Transfer{Kind: KindInbox, Phase: PhaseStarting, Recipients: recipients, Anyone: req.Anyone,
@@ -357,6 +436,34 @@ func (s *Server) handleCopy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"copied": true})
+}
+
+// handleQR draws a transfer's invitation as a QR code, for opening it on a
+// phone: rows of '0' and '1', which the page turns into squares. Only a link
+// has one, since a phone's camera opens nothing else.
+func (s *Server) handleQR(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	t := s.transfer(w, r)
+	if t == nil {
+		s.mu.Unlock()
+		return
+	}
+	inv := t.Invitation
+	s.mu.Unlock()
+	if !strings.HasPrefix(inv, "https://") && !strings.HasPrefix(inv, "http://") {
+		writeError(w, http.StatusConflict, "this invitation is not a link, so a phone cannot open it from a code")
+		return
+	}
+	level := qr.Medium
+	if len(inv) > 200 {
+		level = qr.Low // fewer, larger squares
+	}
+	c, err := qr.Encode(inv, level)
+	if err != nil {
+		writeError(w, http.StatusConflict, "this invitation is too long for a code; copy it instead")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"rows": c.Rows(), "quiet": qr.Quiet})
 }
 
 type revealRequest struct {

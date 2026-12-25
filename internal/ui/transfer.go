@@ -97,6 +97,10 @@ type Transfer struct {
 	Logs     []LogLine `json:"logs,omitempty"`
 	Warnings int       `json:"warnings,omitempty"`
 
+	// Held says why nothing is moving, while a download or upload is under
+	// way: "stalled", when nothing has crossed for a few seconds, or
+	// "reconnecting", when the connection dropped and is being made again.
+	Held string `json:"held,omitempty"`
 	// Stopping is set once the user asked to stop and the child has not yet
 	// gone.
 	Stopping bool `json:"stopping,omitempty"`
@@ -185,7 +189,8 @@ type End struct {
 	Message string `json:"message,omitempty"`
 	// Problem classifies an error the page has particular advice for:
 	// "setup" (nowhere to meet), "dropbox" (the invitation is an inbox),
-	// "offer" (the invitation offers files), "unreachable", "invitation".
+	// "offer" (the invitation offers files), "unreachable", "invitation",
+	// "relay", "lost" (the connection dropped halfway and stayed down).
 	Problem string `json:"problem,omitempty"`
 	At      int64  `json:"at"`
 }
@@ -252,8 +257,12 @@ func (t *Transfer) apply(ev engine.Event) {
 			}
 			break
 		}
+		t.Held = ""
 		t.Current = &Progress{File: ev.File, Done: ev.Done, Total: ev.Total}
 		t.OverallDone, t.OverallTotal = ev.OverallDone, ev.OverallTotal
+
+	case engine.EvStalled, engine.EvReconnecting:
+		t.Held = ev.Event
 
 	case engine.EvReceived:
 		t.ReceivedCount++
@@ -301,6 +310,7 @@ func (t *Transfer) apply(ev engine.Event) {
 func (t *Transfer) finish(reason, message, code string) {
 	t.Phase = PhaseEnded
 	t.Stopping = false
+	t.Held = ""
 	t.Hashing = nil
 	e := &End{Reason: reason, Message: message, At: nowMillis()}
 	if reason == engine.ReasonError {

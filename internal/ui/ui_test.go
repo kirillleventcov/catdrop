@@ -5,8 +5,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,6 +18,7 @@ import (
 	"time"
 
 	"github.com/kirillleventcov/catdrop/internal/engine"
+	"github.com/kirillleventcov/catdrop/internal/registry"
 )
 
 type testServer struct {
@@ -348,7 +351,7 @@ func TestApplySendStream(t *testing.T) {
 }
 
 func TestApplyGetStream(t *testing.T) {
-	stream := `{"event":"opened","hint":"2 file(s), 68.4 KiB"}
+	stream := `{"event":"opened","hint":"2 files, 70 kB"}
 {"event":"connecting"}
 {"event":"manifest","mode":"send","files":[{"name":"album/2024/a.jpg","size":70000},{"name":"album/readme.txt","size":6}],"total_size":70006}
 {"event":"progress","file":"album/2024/a.jpg","done":70000,"total":70000,"overall_done":70000,"overall_total":70006}
@@ -361,7 +364,7 @@ func TestApplyGetStream(t *testing.T) {
 	if !slices.Equal(phases, []string{PhaseOpening, PhaseConnecting, PhaseOffered, PhaseEnded}) {
 		t.Errorf("phases %v", phases)
 	}
-	if tr.Hint != "2 file(s), 68.4 KiB" || tr.OverallDone != 70006 || tr.SavedCount != 2 || tr.End.Reason != "complete" {
+	if tr.Hint != "2 files, 70 kB" || tr.OverallDone != 70006 || tr.SavedCount != 2 || tr.End.Reason != "complete" {
 		t.Errorf("got %+v", tr)
 	}
 	tr.Dir = "/abs/dst"
@@ -393,6 +396,28 @@ func TestApplyDropBoxAndErrors(t *testing.T) {
 	applyAll(t, tr, `{"event":"end","reason":"error","code":"dropbox","message":"reworded entirely"}`)
 	if tr.Phase != PhaseDropBox {
 		t.Errorf("a coded drop box: phase %s", tr.Phase)
+	}
+}
+
+// TestHeld is a download whose connection stalls, drops and comes back: the
+// page has to be able to say so, and to stop saying so.
+func TestHeld(t *testing.T) {
+	tr := &Transfer{Kind: KindGet, Phase: PhaseReceiving}
+	for _, step := range []struct{ event, want string }{
+		{`{"event":"progress","file":"a","done":1,"total":9,"overall_done":1,"overall_total":9}`, ""},
+		{`{"event":"stalled"}`, "stalled"},
+		{`{"event":"reconnecting"}`, "reconnecting"},
+		{`{"event":"progress","file":"a","done":2,"total":9,"overall_done":2,"overall_total":9}`, ""},
+		{`{"event":"reconnecting"}`, "reconnecting"},
+		{`{"event":"end","reason":"error","code":"lost","message":"gone"}`, ""},
+	} {
+		applyAll(t, tr, step.event)
+		if tr.Held != step.want {
+			t.Errorf("after %s held is %q, want %q", step.event, tr.Held, step.want)
+		}
+	}
+	if tr.Phase != PhaseEnded || tr.End.Problem != "lost" || tr.OverallDone != 2 {
+		t.Errorf("ended as %s, %+v, with %d done", tr.Phase, tr.End, tr.OverallDone)
 	}
 }
 
@@ -552,6 +577,10 @@ func TestRequestsAreChecked(t *testing.T) {
 		{"/api/send", sendRequest{Paths: []string{"/no/such/file/here"}}},
 		{"/api/send", sendRequest{Paths: []string{tempFile(t)}, Expire: 1}},
 		{"/api/send", sendRequest{Paths: []string{tempFile(t)}, Recipients: -1}},
+		{"/api/send", sendRequest{Paths: []string{tempFile(t)}, Recipients: 1, Allow: []string{"nodekey:short"}}},
+		{"/api/send", sendRequest{Paths: []string{tempFile(t)}, Recipients: 1, Hint: strings.Repeat("x", maxHint+1)}},
+		{"/api/inbox", inboxRequest{Dir: t.TempDir(), Recipients: -1}},
+		{"/api/inbox", inboxRequest{Dir: t.TempDir(), Recipients: maxRecipients + 1}},
 		{"/api/open", openRequest{Invitation: "hello there"}},
 		{"/api/open", openRequest{Invitation: ""}},
 		{"/api/inbox", inboxRequest{Dir: tempFile(t)}},
@@ -762,7 +791,11 @@ func TestSettingsRoundTrip(t *testing.T) {
 	if res.StatusCode != 400 || e["field"] != "relay" || !strings.HasPrefix(e["error"], "Use either") {
 		t.Errorf("both: %d %v", res.StatusCode, e)
 	}
-	for _, bad := range []map[string]any{{"relay": "https://derp.example.com"}, {"broker": "http://example.com"}, {"download_dir": "relative"}} {
+	out = ts.post("/api/settings", map[string]any{"node": "alpha", "hops": "hop1.example,hop2.example:444", "via": "socks5://127.0.0.1:9050"})
+	if out["node"] != "alpha" || out["hops"] != "hop1.example, hop2.example:444" || out["via"] != "socks5://127.0.0.1:9050" {
+		t.Errorf("route: %v", out)
+	}
+	for _, bad := range []map[string]any{{"hops": "https://hop.example/"}, {"via": "http://127.0.0.1:8080"}, {"relay": "https://derp.example.com"}, {"broker": "http://example.com"}, {"download_dir": "relative"}} {
 		res := ts.request("POST", "/api/settings", bad)
 		res.Body.Close()
 		if res.StatusCode != 400 {
@@ -783,6 +816,58 @@ func TestSettingsRoundTrip(t *testing.T) {
 	res.Body.Close()
 	if res.StatusCode != 400 || !strings.Contains(e["error"], "key") {
 		t.Errorf("registry without a key: %d %v", res.StatusCode, e)
+	}
+}
+
+// TestSendOptions: what the page offers beyond files and people reaches the
+// command, in the form the command takes it.
+func TestSendOptions(t *testing.T) {
+	ts := startServer(t, "normal", func(o *Options) { o.IdentityPath = filepath.Join(t.TempDir(), "client.key") })
+	res := ts.request("GET", "/api/key", nil)
+	var k map[string]string
+	json.NewDecoder(res.Body).Decode(&k)
+	res.Body.Close()
+	if !strings.HasPrefix(k["key"], "nodekey:") {
+		t.Fatalf("own key: %v", k)
+	}
+	ts.post("/api/send", sendRequest{Paths: []string{tempFile(t)}, Recipients: 1, Hint: "  the photos\nyou wanted ", Allow: []string{" " + k["key"], ""}})
+	args := readRecord(t, ts.record).Args
+	for _, want := range []string{"--hint=the photos you wanted", "--allow=" + k["key"], "--to=1"} {
+		if !slices.Contains(args, want) {
+			t.Errorf("send ran with %q, without %q", args, want)
+		}
+	}
+}
+
+func TestInboxForSeveral(t *testing.T) {
+	ts := startServer(t, "normal")
+	ts.post("/api/inbox", inboxRequest{Dir: t.TempDir(), Recipients: 5, Hint: "homework"})
+	args := readRecord(t, ts.record).Args
+	if !slices.Contains(args, "--to=5") || !slices.Contains(args, "--hint=homework") || slices.Contains(args, "--anyone") {
+		t.Errorf("inbox ran with %q", args)
+	}
+}
+
+// TestQR: a link gets a code, and an invitation a camera could not open does
+// not pretend to.
+func TestQR(t *testing.T) {
+	ts := startServer(t, "normal")
+	id := ts.post("/api/send", sendRequest{Paths: []string{tempFile(t)}, Recipients: 1})["id"].(string)
+	ts.waitFor(id, "an invitation", func(tr Transfer) bool { return tr.Invitation != "" })
+	res := ts.request("GET", "/api/transfers/"+id+"/qr", nil)
+	res.Body.Close()
+	if res.StatusCode != http.StatusConflict {
+		t.Errorf("a catdrop1_ invitation: %d", res.StatusCode)
+	}
+	ts.mu.Lock()
+	ts.transfers[id].Invitation = "https://node.example/i/abcdefgh#" + strings.Repeat("k", 43)
+	ts.mu.Unlock()
+	res = ts.request("GET", "/api/transfers/"+id+"/qr", nil)
+	var out struct{ Rows []string }
+	json.NewDecoder(res.Body).Decode(&out)
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK || len(out.Rows) < 21 || len(out.Rows[0]) != len(out.Rows) {
+		t.Errorf("a link: %d, %d rows", res.StatusCode, len(out.Rows))
 	}
 }
 
@@ -821,5 +906,45 @@ func TestBuiltInRegistriesCount(t *testing.T) {
 	res.Body.Close()
 	if !v.Ready || len(v.Registries) != 1 || v.Registries[0].URL != "https://example.org/nodes.json" {
 		t.Errorf("a build with a registry of its own starts ready and shows it: %+v", v)
+	}
+}
+
+// TestNodesUntimedWhenPrivate: refreshing the relays connects to each of them
+// to time it, and must not when that would show them the address that private
+// transfers hide. The list comes from a server only the CA file vouches for.
+func TestNodesUntimedWhenPrivate(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	priv, err := registry.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	doc, err := registry.Sign(&registry.List{
+		V: registry.Version, Name: "test", Issued: now, Expires: now.Add(time.Hour),
+		Nodes: []registry.Node{{Name: "alpha", Operator: "Alpha", Relay: "relay.catdrop.test"}},
+	}, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lists := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(doc) }))
+	defer lists.Close()
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: lists.Certificate().Raw}), 0o600)
+
+	ts := startServer(t, "normal")
+	ts.post("/api/settings", map[string]any{"ca": ca, "private": true})
+	if out := ts.post("/api/registries", registryRequest{Address: lists.URL + "/n.json#" + priv.Public().String()}); out["nodes"] != 1.0 {
+		t.Fatalf("adding the list: %v", out)
+	}
+	res := ts.request("GET", "/api/nodes?refresh=1", nil)
+	defer res.Body.Close()
+	var out struct {
+		Nodes   []nodeView
+		Untimed bool
+		Error   string
+	}
+	json.NewDecoder(res.Body).Decode(&out)
+	if len(out.Nodes) != 1 || !out.Untimed || out.Nodes[0].Silent || out.Nodes[0].LatencyMS != 0 {
+		t.Errorf("nodes: %+v", out)
 	}
 }

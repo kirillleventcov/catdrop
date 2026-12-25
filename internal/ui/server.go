@@ -32,6 +32,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/kirillleventcov/catdrop/internal/desktop"
+	"github.com/kirillleventcov/catdrop/internal/engine"
 )
 
 // Options configures a Server.
@@ -59,6 +60,10 @@ type Options struct {
 
 	// Listen is the loopback address to listen on; "" picks a free port.
 	Listen string
+
+	// IdentityPath is this machine's saved key, whose public half the page
+	// shows; "" is the usual one.
+	IdentityPath string
 
 	// DefaultRegistries is the registries this build of catdrop uses when
 	// none are saved, which the children use too.
@@ -119,6 +124,9 @@ func New(o Options) (*Server, error) {
 	}
 	if o.StopGrace <= 0 {
 		o.StopGrace = 15 * time.Second
+	}
+	if o.IdentityPath == "" {
+		o.IdentityPath = engine.DefaultIdentityPath()
 	}
 	addr := o.Listen
 	if addr == "" {
@@ -310,6 +318,7 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("POST /api/transfers/{id}/dismiss", s.handleDismiss)
 	api.HandleFunc("POST /api/transfers/{id}/copy", s.handleCopy)
 	api.HandleFunc("POST /api/transfers/{id}/reveal", s.handleReveal)
+	api.HandleFunc("GET /api/transfers/{id}/qr", s.handleQR)
 	api.HandleFunc("POST /api/dialog", s.handleDialog)
 	api.HandleFunc("POST /api/stat", s.handleStat)
 	api.HandleFunc("GET /api/settings", s.handleGetSettings)
@@ -317,6 +326,7 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("POST /api/registries", s.handleAddRegistry)
 	api.HandleFunc("POST /api/registries/remove", s.handleRemoveRegistry)
 	api.HandleFunc("GET /api/nodes", s.handleNodes)
+	api.HandleFunc("GET /api/key", s.handleKey)
 
 	static := staticHandler()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
