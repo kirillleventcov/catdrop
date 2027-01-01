@@ -1,11 +1,16 @@
 package node
 
 import (
+	"crypto/tls"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/acme"
 )
 
 // TestCertFilesReload replaces the certificate files under a running source,
@@ -85,5 +90,35 @@ func TestDevCertRenewedWhenStale(t *testing.T) {
 	}
 	if c.pin == a.pin {
 		t.Error("an unreadable dev certificate was kept")
+	}
+}
+
+// TestLogCertErrors: a certificate the node cannot get is said once, not for
+// every handshake, and a handshake for another name says nothing.
+func TestLogCertErrors(t *testing.T) {
+	var lines []string
+	get := logCertErrors(func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+		return nil, errors.New("acme: connection refused")
+	}, "node.example", func(f string, a ...any) { lines = append(lines, fmt.Sprintf(f, a...)) })
+
+	for _, hi := range []*tls.ClientHelloInfo{
+		{ServerName: "scanner.example"},
+		{},
+		{ServerName: "node.example", SupportedProtos: []string{acme.ALPNProto}},
+	} {
+		if _, err := get(hi); err == nil {
+			t.Error("the error was swallowed")
+		}
+	}
+	if len(lines) != 0 {
+		t.Errorf("logged %q for handshakes that are not the node's trouble", lines)
+	}
+	for range 3 {
+		if _, err := get(&tls.ClientHelloInfo{ServerName: "Node.Example."}); err == nil {
+			t.Error("the error was swallowed")
+		}
+	}
+	if len(lines) != 1 || !strings.Contains(lines[0], "connection refused") {
+		t.Errorf("logged %q, want the reason once", lines)
 	}
 }

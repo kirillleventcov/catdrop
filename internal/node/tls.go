@@ -16,6 +16,8 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -69,13 +71,45 @@ func newCertSource(cfg *Config, logf func(string, ...any)) (*certSource, error) 
 		if cfg.ACMEDirectoryURL != "" {
 			m.Client = &acme.Client{DirectoryURL: cfg.ACMEDirectoryURL}
 		}
-		return &certSource{get: m.GetCertificate, acme: m}, nil
+		return &certSource{get: logCertErrors(m.GetCertificate, cfg.Hostname, logf), acme: m}, nil
 	default:
 		cf := &certFiles{certPath: cfg.CertFile, keyPath: cfg.KeyFile, host: cfg.Hostname, logf: logf}
 		if err := cf.load(); err != nil {
 			return nil, err
 		}
 		return &certSource{get: cf.getCertificate}, nil
+	}
+}
+
+// certErrorEvery is how often a certificate that cannot be had is logged:
+// autocert fails every handshake until its next try, a minute later.
+const certErrorEvery = time.Minute
+
+// logCertErrors logs why there is no certificate for host. Otherwise that
+// reaches only the HTTP server's error log, which is dropped because it names
+// clients, and an operator whose port 443 is firewalled off is told nothing.
+//
+// Handshakes for other names are not the node's trouble, and what they ask
+// for came from a client, so they are left out.
+func logCertErrors(get func(*tls.ClientHelloInfo) (*tls.Certificate, error), host string, logf func(string, ...any)) func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+	var mu sync.Mutex
+	var last time.Time
+	return func(hi *tls.ClientHelloInfo) (*tls.Certificate, error) {
+		cert, err := get(hi)
+		if err == nil || !strings.EqualFold(strings.TrimSuffix(hi.ServerName, "."), host) ||
+			slices.Contains(hi.SupportedProtos, acme.ALPNProto) {
+			return cert, err
+		}
+		mu.Lock()
+		due := last.IsZero() || time.Since(last) >= certErrorEvery
+		if due {
+			last = time.Now()
+		}
+		mu.Unlock()
+		if due {
+			logf("WARNING: no certificate for %s, so nothing can connect: %v", host, err)
+		}
+		return nil, err
 	}
 }
 
