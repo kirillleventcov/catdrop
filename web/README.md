@@ -4,8 +4,9 @@ React plus tailcat compiled to WebAssembly. A recipient opens the invitation
 link and downloads without installing anything.
 
 There are two ways to serve it: from a [`catnode`](../deploy/node/README.md)
-with `--web-dir=web/public`, which needs nothing but the build below, or as a
-Cloudflare Worker, described under Deploying.
+with `--web-dir=web/public`, which needs nothing but the build below (its
+installer and its Docker image bring the app along), or as a Cloudflare Worker,
+described under Deploying.
 
 ## Building
 
@@ -24,7 +25,7 @@ binary. `bun run dev` bundles again on every change.
 
 The page loads nothing from anywhere but its own origin, and its
 Content-Security-Policy says so. The policy is written down twice, in
-`internal/node/web.go` and `worker/src/index.ts`; change both.
+`internal/node/web.go` and `web/worker/src/index.ts`; change both.
 
 ## Size, measured
 
@@ -34,42 +35,25 @@ main.wasm.zst     5.1 MiB
 main.wasm.gz      6.0 MiB
 ```
 
-**This is over Cloudflare Pages' 25 MiB per-file cap**, and far over a Worker's
-own bundle limit. So `main.wasm` lives in R2 and the Worker in `worker/` serves
-it, negotiating `Content-Encoding` per request.
-
-That negotiation is not optional polish. Pages will not serve zstd, and the
-page cannot decompress the binary itself — `WebAssembly.instantiateStreaming`
-needs the browser to do it. Getting this right is the difference between a
-5.1 MiB and a 25.6 MiB first load.
+**This is over the 25 MiB Cloudflare allows a static file**, and far over a
+Worker's own bundle limit. So only `main.wasm.gz` is uploaded, and the Worker
+in `web/worker/` serves it as `/main.wasm` with its `Content-Encoding`. The
+page cannot decompress the binary itself: `WebAssembly.instantiateStreaming`
+needs the browser to do it. A `catnode` serves the `.zst` to browsers that
+take it, which is most of them; Cloudflare rewrites a request's
+`Accept-Encoding` to `br, gzip`, so the Worker keeps to gzip.
 
 ## Deploying to Cloudflare
 
-The page and the broker must share an origin. An invitation link is
-`<base>/i/<id>#<key>`, and both this page and `catdrop` derive the broker's
-API (`<base>/api/i/<id>`) from that same base. So this Worker proxies `/api/*`
-to the broker through a service binding, and the broker has to exist first:
-
 ```sh
-# 1. The broker, from worker/ at the repository root. See its README.
-(cd ../worker && bun install && bun run deploy)
-
-# 2. This Worker.
-cd worker
-bun install
-bunx wrangler r2 bucket create catdrop-wasm
-bun run upload      # main.wasm and its compressed variants
-bun run deploy
+make deploy-cloudflare        # at the repository root
 ```
 
-Then point senders at the page's origin:
-`catdrop config set broker https://catdrop.example`, or
-`catdrop send --broker=https://catdrop.example` per transfer.
-
-`public/.assetsignore` keeps `main.wasm` and its compressed variants out of
-the static asset upload. Without it the deploy fails outright, because the
-binary is over the per-file cap; with it, the binary is served from R2 as
-described above.
+One Worker, `web/worker/`, serves both the page and the broker's API, which
+have to share an origin: an invitation link is `<base>/i/<id>#<key>`, and both
+this page and `catdrop` derive the broker's API (`<base>/api/i/<id>`) from that
+same base. [deploy/README.md](../deploy/README.md#cloudflare) says what the
+command does and what it does not give you, which is a relay.
 
 ## What the browser can and cannot do
 

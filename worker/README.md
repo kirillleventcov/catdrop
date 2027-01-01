@@ -6,6 +6,12 @@ Every [`catnode`](../deploy/node/README.md) runs a broker of its own, in
 memory, speaking the same API, so you need this Worker only if you want
 short links served from Cloudflare rather than from a node.
 
+To have the browser app there too, do not deploy this one: `make
+deploy-cloudflare` at the repository root puts both in one Worker, made of
+[web/worker](../web/worker/src/index.ts) and the code here. See
+[deploy/README.md](../deploy/README.md#cloudflare). What follows is the broker
+alone, for use with `catdrop` and no web app.
+
 The sender encrypts the invitation under a random key, posts the ciphertext
 here, and puts the key in the URL fragment. Browsers never transmit a fragment
 to a server, so the broker holds ciphertext and an opaque id, and holding both
@@ -41,13 +47,8 @@ bunx wrangler secret put RATE_LIMIT_SALT # long and random
 bun run deploy
 ```
 
-Deploy this **before** the web app in `web/worker`, which binds to it by the
-name `catdrop-broker` and proxies `/api/*` to it. Invitation links put the page
-and the API on one origin (`<base>/i/<id>` and `<base>/api/i/<id>`), and
-`catdrop` assumes the same, so `catdrop send --broker=...` (or
-`catdrop config set broker ...`) is the web app's origin, not this Worker's
-own `workers.dev` hostname. A CLI-only deployment with no web app
-can use this Worker's own origin directly.
+Then `catdrop config set broker https://<this Worker's address>`. A link opened
+in a browser finds no page there.
 
 `RATE_LIMIT_SALT` is required. Without it the Worker **refuses all writes**
 rather than running as open anonymous storage.

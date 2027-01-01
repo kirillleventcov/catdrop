@@ -156,7 +156,7 @@ func report(wasmPath string) error {
 	if raw > pagesFileCap {
 		fmt.Printf("\nmain.wasm is %.1f MiB, over Cloudflare Pages' %d MiB per-file cap.\n",
 			float64(raw)/(1<<20), pagesFileCap>>20)
-		fmt.Println("Serve it from a Worker or R2 instead; see web/README.md.")
+		fmt.Println("Upload the compressed form instead, as web/worker does.")
 	} else {
 		fmt.Printf("\nmain.wasm is under Cloudflare Pages' %d MiB per-file cap.\n", pagesFileCap>>20)
 	}

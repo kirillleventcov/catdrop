@@ -13,7 +13,7 @@ GOFLAGS   := -trimpath
 CMDS      := ./cmd/catdrop ./cmd/catnode ./cmd/cathop
 PLATFORMS := darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64 windows/arm64
 
-.PHONY: build install test test-go test-js web dist dev-node clean
+.PHONY: build install test test-go test-js web dist dev-node deploy-cloudflare clean
 
 # The three programs, into ./bin.
 build:
@@ -45,6 +45,12 @@ web:
 # loopback, with a self-signed certificate. It prints what to run next.
 dev-node: build
 	$(BIN)/catnode --dev
+
+# The browser app and the broker on your Cloudflare account; no relay. With
+# DOMAIN=drop.example.org, at that name instead of a workers.dev one.
+DOMAIN ?=
+deploy-cloudflare: web
+	cd web/worker && bun install --frozen-lockfile && bun run deploy $(if $(DOMAIN),--domain=$(DOMAIN))
 
 # Release archives for every platform, into ./dist. No C compiler is needed
 # for any of them.

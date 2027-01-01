@@ -12,7 +12,7 @@ import (
 )
 
 // webApp serves the built browser client from a directory, as the Worker in
-// web/worker/src/index.ts does from its static assets and R2.
+// web/worker/src/index.ts does from its static assets.
 //
 // It serves regular files only, through an os.Root, so neither a ".." nor a
 // symlink can reach outside the directory, and it never lists a directory.
@@ -39,8 +39,8 @@ const webWriteTimeout = 30 * time.Minute
 // only to the page, so the page itself is served there.
 var invitePath = regexp.MustCompile(`^/i/[A-Za-z0-9_-]{1,64}$`)
 
-// hiddenFiles are build products the Worker never uploads as assets (see
-// web/public/.assetsignore): the wasm variants, which only the negotiated
+// hiddenFiles are build products not served under their own names, as the
+// Worker does not either: the wasm variants, which only the negotiated
 // /main.wasm serves, and the source map, which nobody should download.
 var hiddenFiles = map[string]bool{
 	"main.wasm":     true,

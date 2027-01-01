@@ -24,6 +24,7 @@
 
 node_modules/
 .wrangler/
+/web/worker/wrangler.deploy.toml
 .dev.vars
 
 # Go

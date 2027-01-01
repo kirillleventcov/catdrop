@@ -1,9 +1,9 @@
 # Files wrangler must not upload as static assets.
 #
-# main.wasm is over the 25 MiB per-file cap and is served from R2 by the
-# Worker instead (see worker/src/index.ts); its precompressed variants live
-# there too. The source map is a build artefact nobody should download.
+# main.wasm is over the 25 MiB per-file cap; the Worker serves it from
+# main.wasm.gz, which is not (see worker/src/index.ts), and has no use for the
+# .zst, which is for catnode. The source map is a build artefact nobody should
+# download.
 main.wasm
-main.wasm.gz
 main.wasm.zst
 main.js.map

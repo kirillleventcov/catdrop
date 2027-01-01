@@ -1,34 +1,22 @@
 /**
- * Serves the catdrop web app.
+ * The catdrop web app and the invitation broker, in one Worker.
  *
- * This exists because main.wasm does not fit anywhere simpler. It measures
- * 25.5 MiB, over Cloudflare Pages' 25 MiB per-file cap and far over a
- * Worker's own bundle limit, so the binary lives in R2 and everything else
- * ships with the Worker.
+ * They share an origin because the protocol assumes it: an invitation link is
+ * <base>/i/<id>#<key>, and both the page and the CLI derive the broker's API
+ * from that same <base>.
  *
- * The other reason is Content-Encoding. Pages will not serve zstd, and the
- * page cannot decompress the binary itself -- WebAssembly.instantiateStreaming
- * needs the browser to do it. Negotiating here turns a 25.5 MiB first load
- * into 5.1 MiB, which is the difference between usable and not.
+ * The Worker is in front of the static files for two reasons: the security
+ * headers, and main.wasm. That is over the 25 MiB a static file may be, but
+ * compressed it is not, so only main.wasm.gz is uploaded. The page cannot
+ * decompress it itself -- WebAssembly.instantiateStreaming needs the browser
+ * to do it -- so it is served here with the Content-Encoding it has.
  */
 
-export interface Env {
-  /** R2 bucket holding main.wasm, main.wasm.zst and main.wasm.gz. */
-  WASM: R2Bucket;
-  /** Static assets: index.html, main.js, styles.css, wasm_exec.js. */
+import broker, { type Env as BrokerEnv } from "../../../worker/src/index.ts";
+
+export interface Env extends BrokerEnv {
+  /** index.html, main.js, styles.css, wasm_exec.js, main.wasm.gz. */
   ASSETS: Fetcher;
-  /**
-   * The invitation broker (worker/ at the repository root), bound as a
-   * service so /api/* is served from this origin.
-   *
-   * Same-origin is a protocol assumption, not a convenience: an invitation
-   * link is <base>/i/<id>#<key>, and both the page and the CLI derive the
-   * broker's API from that same <base>. Hosting the broker elsewhere would
-   * mean a browser recipient loads the page here and then cannot reach
-   * /api/i/<id>. Optional only so a deployment without a broker (direct
-   * invitations pasted into the fragment) still works.
-   */
-  BROKER?: Fetcher;
 }
 
 /**
@@ -47,17 +35,13 @@ export default {
       return serveWasm(req, env);
     }
 
-    // The broker's API, proxied to the bound broker Worker so that the link
-    // origin serves both the page and the API. Nothing is added or logged
-    // on the way through.
     if (url.pathname === "/api/i" || url.pathname.startsWith("/api/i/")) {
-      if (!env.BROKER) {
-        return new Response(
-          "this deployment has no broker bound; see web/README.md",
-          { status: 503, headers: { "Cache-Control": "no-store" } },
-        );
-      }
-      return env.BROKER.fetch(req);
+      return broker.fetch(req, env);
+    }
+
+    // Only /main.wasm serves this, with the headers it needs.
+    if (url.pathname === "/main.wasm.gz") {
+      return withSecurityHeaders(new Response("not found", { status: 404 }));
     }
 
     // An invitation URL is /i/<id>; the id is meaningful only to the page, so
@@ -66,43 +50,46 @@ export default {
     // redirect to "/", and a browser following it would drop the /i/<id> path.
     if (/^\/i\/[A-Za-z0-9_-]{1,64}$/.test(url.pathname)) {
       return withSecurityHeaders(
-        await env.ASSETS.fetch(new Request(new URL("/", url), req)),
+        await env.ASSETS.fetch(new Request(new URL("/", url).href, req)),
       );
     }
 
     return withSecurityHeaders(await env.ASSETS.fetch(req));
   },
+
+  scheduled: broker.scheduled,
 };
 
-/** serveWasm returns the best encoding the client accepts. */
+/**
+ * serveWasm serves main.wasm from its gzip form.
+ *
+ * Not from main.wasm.zst, though it is smaller: Cloudflare replaces the
+ * request's Accept-Encoding with "br, gzip" and decompresses for the rare
+ * client that takes neither.
+ */
 async function serveWasm(req: Request, env: Env): Promise<Response> {
-  const accept = req.headers.get("Accept-Encoding") ?? "";
-
-  const candidates: { key: string; encoding?: string }[] = [];
-  if (accept.includes("zstd")) candidates.push({ key: "main.wasm.zst", encoding: "zstd" });
-  if (accept.includes("gzip")) candidates.push({ key: "main.wasm.gz", encoding: "gzip" });
-  candidates.push({ key: "main.wasm" });
-
-  for (const c of candidates) {
-    const obj = await env.WASM.get(c.key);
-    if (!obj) continue;
-
-    const headers = new Headers({
-      // Set explicitly rather than sniffed: the stored object's key ends in
-      // .zst or .gz, which would produce the wrong type.
-      "Content-Type": "application/wasm",
-      "Cache-Control": new URL(req.url).searchParams.get("v") ? WASM_CACHE : WASM_NO_CACHE,
-      Vary: "Accept-Encoding",
+  const stored = await env.ASSETS.fetch(new URL("/main.wasm.gz", req.url).href);
+  if (!stored.ok) {
+    return new Response("main.wasm is not deployed; run 'make web', then deploy again", {
+      status: 503,
+      headers: { "Cache-Control": "no-store" },
     });
-    if (c.encoding) headers.set("Content-Encoding", c.encoding);
-    if (obj.httpEtag) headers.set("ETag", obj.httpEtag);
-
-    // The stored object is already compressed. Without "manual" the runtime
-    // would compress it again under the Content-Encoding set above.
-    return new Response(obj.body, { headers, encodeBody: "manual" });
   }
-
-  return new Response("main.wasm is not in the bucket; run 'bun run upload'", { status: 503 });
+  return new Response(stored.body, {
+    headers: {
+      // Set explicitly rather than sniffed: the file's name ends in .gz,
+      // which would produce the wrong type.
+      "Content-Type": "application/wasm",
+      "Content-Encoding": "gzip",
+      "Cache-Control": new URL(req.url).searchParams.get("v") ? WASM_CACHE : WASM_NO_CACHE,
+      "Referrer-Policy": "no-referrer",
+      "X-Content-Type-Options": "nosniff",
+      Vary: "Accept-Encoding",
+    },
+    // The file is already compressed. Without "manual" the runtime would
+    // compress it again under the Content-Encoding set above.
+    encodeBody: "manual",
+  });
 }
 
 /**

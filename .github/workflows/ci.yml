@@ -48,3 +48,5 @@ jobs:
         working-directory: worker
       - run: bun install --frozen-lockfile && bun test && bun run typecheck
         working-directory: web
+      - run: bun install --frozen-lockfile && bun run typecheck
+        working-directory: web/worker
