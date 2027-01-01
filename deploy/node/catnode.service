@@ -5,20 +5,15 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-# Replace @HOSTNAME@, @ACME_EMAIL@ and @OPERATOR@ (see README.md), or use
-# --cert/--key instead of --acme-email if a certificate is managed elsewhere;
-# catnode rereads those files when they change.
+# Settings are in catnode.env, one flag a line: --hostname as
+# CATNODE_HOSTNAME, --hop-allow as CATNODE_HOP_ALLOW, and so on.
 #
 # There is deliberately no client verification, as with deploy/derper: the
 # relay forwards only ciphertext it cannot read, to peers that hold a token.
 # What an open relay costs is bandwidth.
-ExecStart=/usr/local/bin/catnode \
-  --data-dir=/var/lib/catnode \
-  --hostname=@HOSTNAME@ \
-  --acme-email=@ACME_EMAIL@ \
-  --operator=@OPERATOR@
-# With the browser app as well, add: --web-dir=/var/lib/catnode-web
-# (a copy of web/public after 'bun run build', readable by the catnode user).
+Environment=CATNODE_DATA_DIR=/var/lib/catnode
+EnvironmentFile=/etc/catnode/catnode.env
+ExecStart=/usr/local/bin/catnode
 
 User=catnode
 Group=catnode

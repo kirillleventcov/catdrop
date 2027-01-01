@@ -1,27 +1,31 @@
-# catnode with Docker Compose. See README.md in this directory first.
+# catnode with Docker Compose. This file is all you need; no checkout.
 #
-#   cd deploy/node
-#   CATNODE_HOSTNAME=node.example.org CATNODE_ACME_EMAIL=you@example.org \
-#   CATNODE_OPERATOR="Your Name" docker compose up -d --build
+#   curl -fsSLO https://raw.githubusercontent.com/kirillleventcov/catdrop/main/deploy/node/docker-compose.yml
+#   echo 'CATNODE_HOSTNAME=node.example.org' > .env
+#   docker compose up -d
 #
-# (or put those three in a .env file beside this one). Then
-# 'docker compose logs catnode' shows the registry entry line.
+# 'docker compose logs catnode' then shows the registry entry line. To
+# upgrade: 'docker compose pull && docker compose up -d'. To build the image
+# from a checkout instead: 'docker compose up -d --build'.
 
 services:
   catnode:
+    image: ghcr.io/kirillleventcov/catnode:latest
     build:
       context: ../..
       dockerfile: deploy/node/Dockerfile
-    image: catnode:local
     restart: unless-stopped
-    command:
-      - --hostname=${CATNODE_HOSTNAME:?set CATNODE_HOSTNAME to the name that resolves to this machine}
-      - --acme-email=${CATNODE_ACME_EMAIL:?set CATNODE_ACME_EMAIL, the contact address for Let's Encrypt}
-      - --operator=${CATNODE_OPERATOR:-}
-      - --country=${CATNODE_COUNTRY:-}
-      # To serve the browser app too, build it (cd web && bun run build),
-      # uncomment the volume below, and add:
-      # - --web-dir=/web
+    environment:
+      CATNODE_HOSTNAME: ${CATNODE_HOSTNAME:?set CATNODE_HOSTNAME to the name that resolves to this machine}
+      # Get a certificate from Let's Encrypt, accepting its terms of service.
+      CATNODE_ACME: "true"
+      # Who runs this node and where (two letters, such as DE), for its
+      # registry entry.
+      CATNODE_OPERATOR: ${CATNODE_OPERATOR:-}
+      CATNODE_COUNTRY: ${CATNODE_COUNTRY:-}
+      CATNODE_REGISTRY: ${CATNODE_REGISTRY:-}
+      # The image serves the browser app. To leave it out, uncomment:
+      # CATNODE_WEB_DIR: ""
     ports:
       - "443:443/tcp"   # relay (DERP + WebSockets), broker, web app
       - "80:80/tcp"     # ACME HTTP challenge, captive-portal check, redirects
@@ -29,7 +33,6 @@ services:
       - "8443:8443/tcp" # hop
     volumes:
       - catnode-data:/data
-      # - ../../web/public:/web:ro
     # The image runs as an unprivileged user; this lets it bind 443 and 80
     # inside its own network namespace. Docker sets it by default too; it
     # is spelled out so the image does not depend on that default.

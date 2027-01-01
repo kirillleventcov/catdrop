@@ -1,0 +1,18 @@
+#cloud-config
+#
+# A catdrop node on a new server, with nothing to log in for. Paste this file
+# into the "user data" or "cloud config" box when creating an Ubuntu or
+# Debian server (Hetzner, DigitalOcean, Vultr, Linode, AWS, and others), and
+# open 443/tcp, 80/tcp, 8443/tcp and 3478/udp if the provider has a firewall.
+#
+# A few minutes later the node is at the server's address with dashes for
+# dots, as https://203-0-113-7.sslip.io. To use a name of your own instead,
+# log in once DNS points at the server and run the installer again with
+# --hostname=node.example.org.
+#
+# /var/log/cloud-init-output.log on the server says how it went.
+packages: [curl, ca-certificates]
+runcmd:
+  - curl -fsSL -o /root/install-catnode.sh https://github.com/kirillleventcov/catdrop/releases/latest/download/install.sh
+  # Who runs the node can be added here: --operator='Your Name' --country=DE
+  - bash /root/install-catnode.sh --yes

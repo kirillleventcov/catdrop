@@ -15,6 +15,9 @@ just for themselves.
 | Web app (optional) | `https://<host>/`, `/i/<id>` | recipients with nothing installed |
 | Plain HTTP | 80/tcp | Let's Encrypt's HTTP challenge, a captive-portal check, redirects to HTTPS |
 
+The quick ways to put one on a server are in [deploy/README.md](../README.md).
+This is the detail behind them.
+
 ## Before you start
 
 You need a machine with a public address and a DNS name that resolves to it
@@ -37,39 +40,59 @@ you retry too eagerly).
 
 ## Run it with systemd
 
-Build it with Go 1.26.10 or later, on the server or for it
-(`GOOS=linux GOARCH=amd64`):
+[`deploy/install.sh`](../install.sh) does all of this:
+
+```sh
+curl -fsSL https://github.com/kirillleventcov/catdrop/releases/latest/download/install.sh | sudo bash
+```
+
+By hand, or from your own build, with Go 1.26.10 or later:
 
 ```sh
 go install github.com/kirillleventcov/catdrop/cmd/catnode@latest
 sudo install -m 0755 "$(go env GOPATH)/bin/catnode" /usr/local/bin/catnode
 sudo useradd --system --home /var/lib/catnode --shell /usr/sbin/nologin catnode
-sed -e 's|@HOSTNAME@|node.example.org|' \
-    -e 's|@ACME_EMAIL@|you@example.org|' \
-    -e 's|@OPERATOR@|Your Name|' \
-    catnode.service | sudo tee /etc/systemd/system/catnode.service >/dev/null
+sudo install -d /etc/catnode
+sudo tee /etc/catnode/catnode.env >/dev/null <<'EOF'
+CATNODE_HOSTNAME="node.example.org"
+CATNODE_ACME="true"
+CATNODE_OPERATOR="Your Name"
+EOF
+sudo cp catnode.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now catnode
 journalctl -u catnode -n 20
 ```
 
 The unit runs as an unprivileged `catnode` user with only the capability to
-bind ports below 1024, and keeps its state in `/var/lib/catnode`. Passing
-`--acme-email` accepts Let's Encrypt's terms of service.
+bind ports below 1024, and keeps its state in `/var/lib/catnode`. Its settings
+are in `/etc/catnode/catnode.env`: every [flag](#flags) can be set there,
+`--hop-allow` as `CATNODE_HOP_ALLOW` and so on. `--acme` accepts Let's Encrypt's
+terms of service.
 
 If a certificate for the name is already managed elsewhere (certbot, say),
-use `--cert=<fullchain.pem> --key=<privkey.pem>` instead of `--acme-email`.
-catnode rereads those files within a minute of them changing, so a renewal
-needs no restart. They must be readable by the `catnode` user.
+set `CATNODE_CERT` and `CATNODE_KEY` to its files instead of `CATNODE_ACME`;
+the installer leaves that alone when it upgrades. catnode rereads those files
+within a minute of them changing, so a renewal needs no restart. They must be
+readable by the `catnode` user.
+
+To run your own build through the installer, `make dist-node` and give it the
+archive: `sudo ./install.sh --archive=catnode-linux-amd64.tar.gz`.
 
 ## Run it with Docker
 
 ```sh
-cd deploy/node
-CATNODE_HOSTNAME=node.example.org CATNODE_ACME_EMAIL=you@example.org \
-CATNODE_OPERATOR="Your Name" docker compose up -d --build
+curl -fsSLO https://raw.githubusercontent.com/kirillleventcov/catdrop/main/deploy/node/docker-compose.yml
+echo 'CATNODE_HOSTNAME=node.example.org' > .env
+docker compose up -d
 docker compose logs catnode
 ```
+
+`CATNODE_OPERATOR`, `CATNODE_COUNTRY` and `CATNODE_REGISTRY` can go in `.env`
+too; for any other flag, add its variable to the compose file. From a checkout,
+`docker compose up -d --build` in this directory builds the image instead of
+fetching it. The image serves the browser app; read [what that asks of the
+people who use it](#what-you-can-see-as-an-operator-and-what-you-cannot).
 
 The image is a static binary on `distroless/static` (no shell, no package
 manager), running as user 65532, with a read-only root file system and every
@@ -250,21 +273,27 @@ to the other nodes it lists. The fields:
 ## Flags
 
 ```
-catnode --hostname=<name> --acme-email=<address> [flags]
+catnode --hostname=<name> --acme [flags]
 catnode --hostname=<name> --cert=<file> --key=<file> [flags]
 catnode --dev [flags]
 ```
 
+Each can be set in the environment instead: `--hop-listen` as
+`CATNODE_HOP_LISTEN`, and so on. The command line wins.
+
 | Flag | Default | Meaning |
 |------|---------|---------|
 | `--hostname` | | The name clients reach this node by, which its certificate carries. Required unless `--dev`. |
-| `--acme-email` | | Get a certificate from Let's Encrypt, with this contact address. |
+| `--acme` | `false` | Get a certificate from Let's Encrypt. |
+| `--acme-email` | | The same, with this contact address. |
+| `--acme-directory` | Let's Encrypt | Another ACME CA, by its directory URL. |
 | `--cert`, `--key` | | A PEM certificate chain and key for `--hostname`, reread when they change. |
 | `--dev` | `false` | Run on 127.0.0.1 with a self-signed certificate, for trying catdrop on one machine. |
 | `--data-dir` | per OS (`/var/lib/catnode` as root on Linux) | The relay key, certificates, and in dev mode the region file. |
 | `--listen` | `:443` | HTTPS for the relay, the broker and the web app. |
 | `--http-listen` | `:80` | Plain HTTP; `""` disables it. |
 | `--stun-port` | `3478` | STUN's UDP port, on the host of `--listen`; `-1` disables it. |
+| `--stun-host` | | The address STUN listens on, if not the host of `--listen`. |
 | `--hop-listen` | `:8443` | The hop's address; `""` disables the hop. |
 | `--hop-allow` | | Other hops, relays and brokers the hop may extend to, as `host[:port]` (port 443 unless given). |
 | `--registry` | | Registries this node is listed in, each `https://...#regkey:...`; the hop also extends to every node they list, refreshed hourly. |

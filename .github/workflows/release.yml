@@ -1,0 +1,39 @@
+# Pushing a tag such as v1.0.0 publishes everything the deployment options in
+# deploy/README.md download: the programs, the server archives with their
+# installer, and the container image.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ github.ref_name }}
+      IMAGE: ghcr.io/kirillleventcov/catnode
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: oven-sh/setup-bun@v2
+      # In this order: dist empties the directory first.
+      - run: make dist VERSION="$VERSION"
+      - run: make dist-node VERSION="$VERSION"
+      - uses: docker/setup-buildx-action@v3
+      - run: echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - run: |
+          docker buildx build --push --platform linux/amd64,linux/arm64 \
+            -f deploy/node/Dockerfile -t "$IMAGE:$VERSION" -t "$IMAGE:latest" .
+      # Last, so that a release that exists is whole.
+      - run: gh release create "$VERSION" dist/* --verify-tag --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

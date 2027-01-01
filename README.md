@@ -532,12 +532,21 @@ roll you back to an earlier list.
 
 `catnode` is everything catdrop needs from a server, in one program: the
 relay (DERP, with WebSockets for browsers), STUN, a hop for private transfers,
-the broker, and optionally the browser app. On a server with a DNS name and
-ports 443/tcp, 80/tcp, 3478/udp and 8443/tcp open:
+the broker, and optionally the browser app. On an Ubuntu or Debian server, one
+command installs it, and upgrades it when run again:
 
 ```sh
-$ catnode --hostname=node.example.org --acme-email=you@example.org \
-    --operator='Your Name' --country=DE
+$ curl -fsSL https://github.com/kirillleventcov/catdrop/releases/latest/download/install.sh | sudo bash
+```
+
+It needs no domain name: without one the node is named after the server's
+address. [deploy/README.md](deploy/README.md) compares this with the other
+ways (pasted into a new server's settings, Docker, Fly.io, Cloudflare for the
+page and short links). To run it yourself, with ports 443/tcp, 80/tcp,
+3478/udp and 8443/tcp open:
+
+```sh
+$ catnode --hostname=node.example.org --acme --operator='Your Name' --country=DE
 ```
 
 It gets its certificate from Let's Encrypt (or takes `--cert` and `--key`),
@@ -546,8 +555,8 @@ line to a registry's maintainer to be listed. `--registry=<address>` keeps the
 hop's list of permitted destinations in step with every node your registries
 list, so clients can chain through it.
 
-[deploy/node/README.md](deploy/node/README.md) covers systemd and Docker,
-what you can and cannot see as an operator, bandwidth, and every flag.
+[deploy/node/README.md](deploy/node/README.md) covers systemd and Docker in
+detail, what you can and cannot see as an operator, bandwidth, and every flag.
 
 ## Running a registry
 
@@ -886,9 +895,11 @@ internal/qr/          QR codes
 internal/ui/          the app behind 'catdrop ui'
 internal/e2e/         end-to-end tests over a real tunnel
 wasm/                 browser client entry point
-web/                  browser app, and the Worker that serves it
+web/                  browser app, and the Worker that serves it and short links
 worker/               the Cloudflare Worker broker
+deploy/               the ways to deploy, and the installer for a server
 deploy/node/          running catnode: systemd, Docker
+deploy/fly/           running catnode on Fly.io
 deploy/derper/        running a bare derper relay
 scripts/              a bare local relay, without catnode
 testdata/             vectors shared by Go and TypeScript

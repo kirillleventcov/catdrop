@@ -50,3 +50,9 @@ jobs:
         working-directory: web
       - run: bun install --frozen-lockfile && bun run typecheck
         working-directory: web/worker
+
+  scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: shellcheck deploy/install.sh deploy/fly/deploy.sh

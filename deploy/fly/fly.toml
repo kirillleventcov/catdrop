@@ -1,0 +1,56 @@
+# A catdrop node on Fly.io. Deploy it with ./deploy.sh, which gives the app
+# its name, region, volume and address.
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  CATNODE_ACME = "true"
+  # The one address Fly.io delivers UDP to.
+  CATNODE_STUN_HOST = "fly-global-services"
+
+[mounts]
+  source = "catnode_data"
+  destination = "/data"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"
+
+# None of these has handlers: Fly.io then passes the connection on as it is,
+# and the node does its own TLS. Its proxy would not carry the relay. Nor may
+# it stop the machine when idle: relay clients stay connected, and pending
+# short links are in memory.
+
+[[services]]
+  protocol = "tcp"
+  internal_port = 443
+  auto_stop_machines = "off"
+  auto_start_machines = false
+  min_machines_running = 1
+  [[services.ports]]
+    port = 443
+
+[[services]]
+  protocol = "tcp"
+  internal_port = 80
+  auto_stop_machines = "off"
+  auto_start_machines = false
+  [[services.ports]]
+    port = 80
+
+[[services]]
+  protocol = "tcp"
+  internal_port = 8443
+  auto_stop_machines = "off"
+  auto_start_machines = false
+  [[services.ports]]
+    port = 8443
+
+[[services]]
+  protocol = "udp"
+  internal_port = 3478
+  auto_stop_machines = "off"
+  auto_start_machines = false
+  [[services.ports]]
+    port = 3478
