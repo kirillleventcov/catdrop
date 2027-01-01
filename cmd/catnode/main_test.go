@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"flag"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -111,5 +113,36 @@ func TestRefreshHopAllow(t *testing.T) {
 	refreshHopAllow(context.Background(), n, cache, refs, static, true, at.Add(72*time.Hour))
 	if after := n.HopAllow(); !slices.Equal(after, static) {
 		t.Errorf("with its registry's list expired the hop extends to %q, want only %q", after, static)
+	}
+}
+
+// TestFlagsFromEnv: the environment fills in what the command line leaves
+// out, and a value that does not parse names its variable.
+func TestFlagsFromEnv(t *testing.T) {
+	newSet := func() (*flag.FlagSet, *string, *string, *bool) {
+		fs := flag.NewFlagSet("catnode", flag.ContinueOnError)
+		return fs, fs.String("hop-listen", ":8443", ""), fs.String("operator", "", ""), fs.Bool("acme", false, "")
+	}
+	env := func(m map[string]string) func(string) (string, bool) {
+		return func(k string) (string, bool) { v, ok := m[k]; return v, ok }
+	}
+
+	fs, hop, operator, acme := newSet()
+	if err := fs.Parse([]string{"--operator=Typed"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := flagsFromEnv(fs, env(map[string]string{
+		"CATNODE_HOP_LISTEN": "", "CATNODE_OPERATOR": "Environment", "CATNODE_ACME": "true",
+	})); err != nil {
+		t.Fatal(err)
+	}
+	if *hop != "" || *operator != "Typed" || !*acme {
+		t.Errorf("hop-listen %q, operator %q, acme %v; want \"\", \"Typed\", true", *hop, *operator, *acme)
+	}
+
+	fs, _, _, _ = newSet()
+	err := flagsFromEnv(fs, env(map[string]string{"CATNODE_ACME": "maybe"}))
+	if err == nil || !strings.Contains(err.Error(), "CATNODE_ACME") {
+		t.Errorf("a bad value: %v; want an error naming CATNODE_ACME", err)
 	}
 }

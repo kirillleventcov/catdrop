@@ -36,7 +36,9 @@ import (
 
 var (
 	flagHostname   = flag.String("hostname", "", "the name clients reach this node by, which its certificate carries (required unless --dev)")
-	flagACMEEmail  = flag.String("acme-email", "", "get a certificate for --hostname from Let's Encrypt, with this contact address; this accepts Let's Encrypt's terms of service")
+	flagACMEEmail  = flag.String("acme-email", "", "as --acme, giving Let's Encrypt this contact address")
+	flagACME       = flag.Bool("acme", false, "get a certificate for --hostname from Let's Encrypt; this accepts its terms of service")
+	flagACMEDir    = flag.String("acme-directory", "", "ask another ACME CA than Let's Encrypt, by its directory URL; https://acme-staging-v02.api.letsencrypt.org/directory is Let's Encrypt's own for trying things out")
 	flagCert       = flag.String("cert", "", "TLS certificate chain for --hostname, PEM; reread when it changes")
 	flagKey        = flag.String("key", "", "private key for --cert, PEM")
 	flagDev        = flag.Bool("dev", false, "run on 127.0.0.1 with a self-signed certificate, for trying catdrop on one machine")
@@ -44,6 +46,7 @@ var (
 	flagListen     = flag.String("listen", ":443", "HTTPS address for the relay, the broker and the web app (127.0.0.1:3340 with --dev)")
 	flagHTTPListen = flag.String("http-listen", ":80", `plain HTTP address for ACME challenges, the captive-portal check and redirects; "" disables it (off with --dev)`)
 	flagSTUNPort   = flag.Int("stun-port", 3478, "UDP port for STUN, on the host of --listen; -1 disables it")
+	flagSTUNHost   = flag.String("stun-host", "", "address STUN listens on, if not the host of --listen; Fly.io needs fly-global-services here")
 	flagHopListen  = flag.String("hop-listen", fmt.Sprintf(":%d", 8443), `address of the hop; "" disables it (127.0.0.1:8443 with --dev)`)
 	flagHopAllow   = flag.String("hop-allow", "", "comma-separated host[:port] list of the other hops, relays and brokers the hop may extend to, besides this node; the port defaults to 443")
 	flagRegistry   = flag.String("registry", "", "comma-separated addresses of the registries this node is listed in, each https://...#regkey:...; the hop then also extends to every node they list, kept up to date, so that clients can chain through it")
@@ -59,24 +62,52 @@ var (
 func main() {
 	flag.Usage = usage
 	flag.Parse()
+	envErr := flagsFromEnv(flag.CommandLine, os.LookupEnv)
 	// Libraries log through the standard logger too (the STUN server
 	// announces its port); make their lines look like ours.
 	log.SetFlags(0)
 	log.SetPrefix("catnode: ")
 
-	if err := run(); err != nil {
+	err := envErr
+	if err == nil {
+		err = run()
+	}
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "catnode: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+// flagsFromEnv sets each flag that was not given on the command line from the
+// environment, if it is there: --hop-listen from CATNODE_HOP_LISTEN, and so
+// on. Containers and systemd's EnvironmentFile configure a node this way.
+func flagsFromEnv(fs *flag.FlagSet, lookup func(string) (string, bool)) error {
+	given := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
+	var errs []error
+	fs.VisitAll(func(f *flag.Flag) {
+		name := "CATNODE_" + strings.ToUpper(strings.ReplaceAll(f.Name, "-", "_"))
+		v, ok := lookup(name)
+		if !ok || given[f.Name] {
+			return
+		}
+		if err := fs.Set(f.Name, v); err != nil {
+			errs = append(errs, fmt.Errorf("%s=%q: %w", name, v, err))
+		}
+	})
+	return errors.Join(errs...)
 }
 
 func usage() {
 	fmt.Fprint(os.Stderr, `catnode runs a catdrop relay, hop and invitation broker, and optionally the web app.
 
 Usage:
-  catnode --hostname=<name> --acme-email=<address> [flags]
+  catnode --hostname=<name> --acme [flags]
   catnode --hostname=<name> --cert=<file> --key=<file> [flags]
   catnode --dev [flags]
+
+Every flag can also be set in the environment: --hop-listen as
+CATNODE_HOP_LISTEN, and so on. The command line wins.
 
 Flags:
 `)
@@ -125,23 +156,26 @@ func run() error {
 	set := map[string]bool{}
 	flag.Visit(func(f *flag.Flag) { set[f.Name] = true })
 
+	useACME := *flagACME || *flagACMEEmail != ""
 	modes := 0
-	for _, on := range []bool{*flagDev, *flagACMEEmail != "", *flagCert != "" || *flagKey != ""} {
+	for _, on := range []bool{*flagDev, useACME, *flagCert != "" || *flagKey != ""} {
 		if on {
 			modes++
 		}
 	}
 	switch {
 	case modes == 0:
-		return errors.New("choose how to get a certificate: --acme-email (Let's Encrypt), --cert and --key, or --dev")
+		return errors.New("choose how to get a certificate: --acme (Let's Encrypt), --cert and --key, or --dev")
 	case modes > 1:
-		return errors.New("--dev, --acme-email and --cert/--key are alternatives; give one")
+		return errors.New("--dev, --acme and --cert/--key are alternatives; give one")
 	case (*flagCert == "") != (*flagKey == ""):
 		return errors.New("--cert and --key go together")
 	case !*flagDev && *flagHostname == "":
 		return errors.New("--hostname is required: the name clients reach this node by")
 	case *flagDev && *flagHostname != "":
 		return errors.New("--dev runs on 127.0.0.1; drop --hostname")
+	case *flagACMEDir != "" && !useACME:
+		return errors.New("--acme-directory says which CA to ask, but nothing asks one without --acme")
 	case *flagSTUNPort < -1 || *flagSTUNPort == 0 || *flagSTUNPort > 65535:
 		return fmt.Errorf("--stun-port=%d: want a port, or -1 to disable STUN", *flagSTUNPort)
 	}
@@ -168,6 +202,9 @@ func run() error {
 	stunListen := ""
 	if *flagSTUNPort > 0 {
 		// Bound to the same host as --listen, as derper binds it.
+		if *flagSTUNHost != "" {
+			host = *flagSTUNHost
+		}
 		stunListen = net.JoinHostPort(host, strconv.Itoa(*flagSTUNPort))
 	}
 
@@ -217,7 +254,7 @@ func run() error {
 	if abs, err := filepath.Abs(dataDir); err == nil {
 		dataDir = abs
 	}
-	if *flagACMEEmail != "" && httpListen == "" && !strings.HasSuffix(listen, ":443") {
+	if useACME && httpListen == "" && !strings.HasSuffix(listen, ":443") {
 		logf("WARNING: Let's Encrypt checks ports 80 and 443; with --http-listen empty and --listen not on 443, issuance will fail unless something forwards them here")
 	}
 	if operator == "" {
@@ -230,26 +267,27 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	n, err := node.Start(ctx, node.Config{
-		Hostname:        *flagHostname,
-		DataDir:         dataDir,
-		Dev:             *flagDev,
-		CertFile:        *flagCert,
-		KeyFile:         *flagKey,
-		ACME:            *flagACMEEmail != "",
-		ACMEEmail:       *flagACMEEmail,
-		Listen:          listen,
-		HTTPListen:      httpListen,
-		STUNListen:      stunListen,
-		HopListen:       hopListen,
-		HopAllow:        allow,
-		HopAllowPrivate: *flagHopPrivate,
-		DisableBroker:   *flagNoBroker,
-		WebDir:          *flagWebDir,
-		Name:            name,
-		Operator:        operator,
-		Country:         *flagCountry,
-		Verbose:         *flagVerbose,
-		Logf:            logf,
+		Hostname:         *flagHostname,
+		DataDir:          dataDir,
+		Dev:              *flagDev,
+		CertFile:         *flagCert,
+		KeyFile:          *flagKey,
+		ACME:             useACME,
+		ACMEEmail:        *flagACMEEmail,
+		ACMEDirectoryURL: *flagACMEDir,
+		Listen:           listen,
+		HTTPListen:       httpListen,
+		STUNListen:       stunListen,
+		HopListen:        hopListen,
+		HopAllow:         allow,
+		HopAllowPrivate:  *flagHopPrivate,
+		DisableBroker:    *flagNoBroker,
+		WebDir:           *flagWebDir,
+		Name:             name,
+		Operator:         operator,
+		Country:          *flagCountry,
+		Verbose:          *flagVerbose,
+		Logf:             logf,
 	})
 	if err != nil {
 		return err
@@ -360,7 +398,7 @@ func report(n *node.Node, dataDir string) {
 	logf("relay on %s (%s/derp, WebSockets included), %s", n.Addr(), origin, stun)
 	if a := n.HTTPAddr(); a != nil {
 		what := "redirects to HTTPS and the captive-portal check"
-		if *flagACMEEmail != "" {
+		if *flagACME || *flagACMEEmail != "" {
 			what += ", and ACME challenges"
 		}
 		logf("plain HTTP on %s: %s", a, what)
